@@ -1,0 +1,896 @@
+from fastapi import FastAPI, HTTPException, Depends, UploadFile, File
+from fastapi.security import OAuth2PasswordRequestForm, HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, Text, inspect, func
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import declarative_base, sessionmaker, Session
+from passlib.context import CryptContext
+from jose import JWTError, jwt
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+import os
+import logging
+import asyncio
+import json
+from collections import Counter
+from threading import Lock
+from pathlib import Path
+from dotenv import load_dotenv
+import re
+
+BACKEND_DIR = Path(__file__).resolve().parent
+BASE_DIR = BACKEND_DIR.parent
+load_dotenv(BACKEND_DIR / ".env")
+load_dotenv(BASE_DIR / ".env")
+logger = logging.getLogger(__name__)
+
+# --- CONFIGURATION ---
+SECRET_KEY = os.environ.get("SECRET_KEY")
+if not SECRET_KEY:
+    if os.environ.get("RENDER"):
+        raise RuntimeError("SECRET_KEY must be configured on Render.")
+    SECRET_KEY = "local-development-only-secret"
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24
+
+# --- DATABASE SETUP ---
+database_url = os.environ.get("DATABASE_URL")
+if database_url:
+    parsed_database_url = make_url(database_url)
+    if parsed_database_url.drivername in {"postgres", "postgresql"}:
+        parsed_database_url = parsed_database_url.set(drivername="postgresql+psycopg")
+    SQLALCHEMY_DATABASE_URL = parsed_database_url.render_as_string(hide_password=False)
+    engine_options = {"pool_pre_ping": True}
+    if parsed_database_url.get_backend_name() == "sqlite":
+        engine_options["connect_args"] = {"check_same_thread": False}
+elif os.environ.get("RENDER"):
+    raise RuntimeError("DATABASE_URL must be configured on Render.")
+else:
+    database_path = Path(os.environ.get("DATABASE_PATH", "./obolo.db"))
+    if not database_path.is_absolute():
+        database_path = BASE_DIR / database_path
+    database_path.parent.mkdir(parents=True, exist_ok=True)
+    SQLALCHEMY_DATABASE_URL = f"sqlite:///{database_path}"
+    engine_options = {
+        "connect_args": {"check_same_thread": False},
+        "pool_pre_ping": True,
+    }
+
+engine = create_engine(SQLALCHEMY_DATABASE_URL, **engine_options)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+Base = declarative_base()
+
+class User(Base):
+    __tablename__ = "users"
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String, unique=True, index=True)
+    hashed_password = Column(String)
+    is_admin = Column(Integer, default=0)
+    is_super_admin = Column(Integer, default=0)
+
+class ChatHistory(Base):
+    __tablename__ = "history"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    source_text = Column(String)
+    translated_text = Column(String)
+    source_lang = Column(String)
+    target_lang = Column(String)
+    timestamp = Column(String, default=lambda: datetime.utcnow().isoformat())
+    session_id = Column(Integer, ForeignKey("chat_sessions.id"), nullable=True)
+
+class ChatSession(Base):
+    __tablename__ = "chat_sessions"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    title = Column(String)
+    created_at = Column(String, default=lambda: datetime.utcnow().isoformat())
+    updated_at = Column(String, default=lambda: datetime.utcnow().isoformat())
+
+class DictionarySuggestion(Base):
+    __tablename__ = "dictionary_suggestions"
+    id = Column(Integer, primary_key=True, index=True)
+    submitted_by = Column(Integer, ForeignKey("users.id"))
+    suggestion_type = Column(String)
+    english_word = Column(String)
+    obolo_meaning = Column(String)
+    reason = Column(Text)
+    status = Column(String, default="pending")
+    admin_note = Column(Text)
+    created_at = Column(String, default=lambda: datetime.utcnow().isoformat())
+    reviewed_at = Column(String)
+
+class SuggestionComment(Base):
+    __tablename__ = "suggestion_comments"
+    id = Column(Integer, primary_key=True, index=True)
+    suggestion_id = Column(Integer, ForeignKey("dictionary_suggestions.id"))
+    user_id = Column(Integer, ForeignKey("users.id"))
+    comment = Column(Text)
+    created_at = Column(String, default=lambda: datetime.utcnow().isoformat())
+
+class DictionaryIssue(Base):
+    __tablename__ = "dictionary_issues"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    english_word = Column(String)
+    current_meaning = Column(String)
+    suggested_meaning = Column(String)
+    reason = Column(Text)
+    status = Column(String, default="pending")
+    admin_note = Column(Text)
+    created_at = Column(String, default=lambda: datetime.utcnow().isoformat())
+
+Base.metadata.create_all(bind=engine)
+
+def ensure_schema():
+    with engine.begin() as connection:
+        inspector = inspect(connection)
+        tables = set(inspector.get_table_names())
+        if "users" in tables:
+            user_columns = {
+                column["name"] for column in inspector.get_columns("users")
+            }
+            if "is_admin" not in user_columns:
+                connection.exec_driver_sql("ALTER TABLE users ADD COLUMN is_admin INTEGER DEFAULT 0")
+            if "is_super_admin" not in user_columns:
+                connection.exec_driver_sql("ALTER TABLE users ADD COLUMN is_super_admin INTEGER DEFAULT 0")
+
+        if "history" in tables:
+            history_columns = {
+                column["name"] for column in inspector.get_columns("history")
+            }
+            if "session_id" not in history_columns:
+                connection.exec_driver_sql("ALTER TABLE history ADD COLUMN session_id INTEGER")
+
+ensure_schema()
+
+# --- SECURITY SETUP ---
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+security = HTTPBearer(auto_error=False)
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security), db: Session = Depends(get_db)):
+    if not credentials:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    token = credentials.credentials
+    credentials_exception = HTTPException(status_code=401, detail="Could not validate credentials")
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        username: str = payload.get("sub")
+        if username is None: raise credentials_exception
+    except JWTError:
+        raise credentials_exception
+    user = db.query(User).filter(User.username == username).first()
+    if user is None: raise credentials_exception
+    return user
+
+def get_current_user_optional(credentials: Optional[HTTPAuthorizationCredentials] = Depends(security), db: Session = Depends(get_db)):
+    if not credentials: return None
+    token = credentials.credentials
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        username: str = payload.get("sub")
+        if username is None: return None
+        return db.query(User).filter(User.username == username).first()
+    except JWTError:
+        return None
+
+def require_admin(current_user: User = Depends(get_current_user)):
+    if not current_user.is_admin and not current_user.is_super_admin:
+        raise HTTPException(status_code=403, detail="Administrator access required.")
+    return current_user
+
+def require_super_admin(current_user: User = Depends(get_current_user)):
+    if not current_user.is_super_admin:
+        raise HTTPException(status_code=403, detail="Super administrator access required.")
+    return current_user
+
+# --- LOCAL AI SETUP (LOAD ON STARTUP) ---
+app = FastAPI(title="Obolo Translator API")
+
+allowed_origins = [
+    origin.strip()
+    for origin in os.environ.get("CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
+if allowed_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=allowed_origins,
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+class UserCreate(BaseModel):
+    username: str
+    password: str
+
+class TranslateRequest(BaseModel):
+    text: str
+    source_lang: str
+    target_lang: str
+    session_id: Optional[int] = None
+
+class DictionarySubmission(BaseModel):
+    english_word: str
+    obolo_meaning: str
+    reason: Optional[str] = None
+
+class DictionaryDispute(BaseModel):
+    english_word: str
+    suggested_meaning: str
+    reason: str
+
+class SuggestionCommentInput(BaseModel):
+    comment: str
+
+class CreateSessionInput(BaseModel):
+    title: Optional[str] = None
+
+class UserRoleInput(BaseModel):
+    username: str
+    is_admin: bool
+
+class CreateAdminInput(BaseModel):
+    username: str
+    password: str
+
+class ReviewSuggestion(BaseModel):
+    status: str
+    admin_note: Optional[str] = None
+    corrected_meaning: Optional[str] = None
+
+# Global variables for model and dictionary
+model = None
+tokenizer = None
+dictionary = {}
+model_loading = False
+model_lock = Lock()
+
+def normalize_dictionary_key(text):
+    return re.sub(r"\s+", " ", text.strip().lower())
+
+def load_dictionary():
+    global dictionary
+    try:
+        dict_path = BACKEND_DIR / "obolo_dictionary.json"
+        if dict_path.exists():
+            with open(dict_path, "r", encoding="utf-8") as f:
+                raw_dictionary = json.load(f)
+                dictionary = {
+                    normalize_dictionary_key(key): value
+                    for key, value in raw_dictionary.items()
+                }
+        else:
+            dictionary = {
+                normalize_dictionary_key("god"): "Awaji",
+                normalize_dictionary_key("morning"): "owelegwe",
+                normalize_dictionary_key("thank you"): "oniro",
+            }
+        logger.info("Dictionary loaded with %s entries.", len(dictionary))
+    except (OSError, json.JSONDecodeError) as e:
+        logger.error("Failed to load dictionary: %s", e)
+
+def load_ai_model():
+    global model, tokenizer, model_loading
+    if model is not None and tokenizer is not None:
+        return True
+
+    with model_lock:
+        if model is not None and tokenizer is not None:
+            return True
+        if model_loading:
+            return False
+
+        model_loading = True
+
+    try:
+        import torch
+        from transformers import M2M100ForConditionalGeneration, M2M100Tokenizer
+
+        logger.info("Loading Obolo AI model...")
+        model_name = "GoogleCalc/obolo-ai-translation"
+        tokenizer = M2M100Tokenizer.from_pretrained(model_name)
+        model = M2M100ForConditionalGeneration.from_pretrained(model_name)
+        logger.info("Obolo AI model loaded successfully.")
+        return True
+    except Exception as e:
+        logger.error("Failed to load Obolo AI model: %s", e)
+        return False
+    finally:
+        model_loading = False
+
+load_dictionary()
+
+@app.get("/")
+async def read_index():
+    return {"name": "Obolo Translator API", "docs": "/docs"}
+
+@app.get("/health")
+def health_check():
+    return {"status": "ok"}
+
+@app.get("/api/dashboard/me")
+def get_my_dashboard(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    contributions = db.query(DictionarySuggestion).filter(
+        DictionarySuggestion.submitted_by == current_user.id
+    ).order_by(DictionarySuggestion.id.desc()).all()
+    status_counts = Counter(item.status for item in contributions)
+    type_counts = Counter(item.suggestion_type for item in contributions)
+    comment_count = db.query(func.count(SuggestionComment.id)).filter(
+        SuggestionComment.user_id == current_user.id
+    ).scalar() or 0
+
+    return {
+        "username": current_user.username,
+        "translation_count": db.query(func.count(ChatHistory.id)).filter(
+            ChatHistory.user_id == current_user.id
+        ).scalar() or 0,
+        "contribution_counts": {
+            "total": len(contributions),
+            "additions": type_counts.get("addition", 0),
+            "disputes": type_counts.get("dispute", 0),
+            "pending": status_counts.get("pending", 0),
+            "reviewer_approved": status_counts.get("reviewer_approved", 0),
+            "approved": status_counts.get("approved", 0),
+            "rejected": status_counts.get("rejected", 0),
+            "comments": comment_count,
+        },
+        "contributions": [
+            {
+                "id": item.id,
+                "suggestion_type": item.suggestion_type,
+                "english_word": item.english_word,
+                "obolo_meaning": item.obolo_meaning,
+                "reason": item.reason,
+                "status": item.status,
+                "admin_note": item.admin_note,
+                "created_at": item.created_at,
+            }
+            for item in contributions
+        ],
+    }
+
+@app.get("/api/dashboard/analytics")
+def get_dashboard_analytics(
+    period: str = "day",
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    if period not in {"day", "week", "month"}:
+        raise HTTPException(status_code=400, detail="Period must be day, week, or month.")
+
+    now = datetime.utcnow()
+    if period == "day":
+        current_bucket = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        bucket_count = 30
+        start = current_bucket - timedelta(days=bucket_count - 1)
+    elif period == "week":
+        current_bucket = (now - timedelta(days=now.weekday())).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        bucket_count = 12
+        start = current_bucket - timedelta(weeks=bucket_count - 1)
+    else:
+        current_bucket = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        bucket_count = 12
+        start_month = current_bucket.month - (bucket_count - 1)
+        year = current_bucket.year + (start_month - 1) // 12
+        month = (start_month - 1) % 12 + 1
+        start = current_bucket.replace(year=year, month=month)
+
+    history = db.query(ChatHistory).filter(
+        ChatHistory.timestamp >= start.isoformat()
+    ).all()
+    buckets = {}
+
+    for offset in range(bucket_count):
+        if period == "day":
+            bucket = start + timedelta(days=offset)
+            label = bucket.strftime("%b %d")
+        elif period == "week":
+            bucket = start + timedelta(weeks=offset)
+            iso_year, iso_week, _ = bucket.isocalendar()
+            label = f"{iso_year}-W{iso_week:02d}"
+        else:
+            month_index = start.month - 1 + offset
+            year = start.year + month_index // 12
+            month = month_index % 12 + 1
+            bucket = start.replace(year=year, month=month)
+            label = bucket.strftime("%b %Y")
+        buckets[bucket] = {"label": label, "translations": 0}
+
+    popular_words = Counter()
+    for item in history:
+        try:
+            timestamp = datetime.fromisoformat(item.timestamp)
+        except (TypeError, ValueError):
+            continue
+        if timestamp.tzinfo is not None:
+            timestamp = timestamp.astimezone(timezone.utc).replace(tzinfo=None)
+
+        if period == "day":
+            bucket = timestamp.replace(hour=0, minute=0, second=0, microsecond=0)
+        elif period == "week":
+            bucket = (timestamp - timedelta(days=timestamp.weekday())).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            )
+        else:
+            bucket = timestamp.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+        if bucket in buckets:
+            buckets[bucket]["translations"] += 1
+        if item.source_text:
+            words = re.findall(r"[^\W_]+(?:['’-][^\W_]+)*", item.source_text.casefold())
+            popular_words.update(words)
+
+    total_translations = db.query(func.count(ChatHistory.id)).scalar() or 0
+    total_contributions = db.query(func.count(DictionarySuggestion.id)).scalar() or 0
+    contributor_count = db.query(
+        func.count(func.distinct(DictionarySuggestion.submitted_by))
+    ).scalar() or 0
+
+    return {
+        "period": period,
+        "total_translations": total_translations,
+        "period_translations": sum(item["translations"] for item in buckets.values()),
+        "dictionary_submissions": total_contributions,
+        "dictionary_word_count": len(dictionary),
+        "contributors": contributor_count,
+        "timeline": list(buckets.values()),
+        "popular_words": [
+            {"word": word, "count": count}
+            for word, count in popular_words.most_common(10)
+        ],
+    }
+
+# --- AUTHENTICATION ROUTES ---
+@app.post("/api/register")
+def register(user: UserCreate, db: Session = Depends(get_db)):
+    if db.query(User).filter(User.username == user.username).first():
+        raise HTTPException(status_code=400, detail="Username already registered")
+    hashed_pw = pwd_context.hash(user.password)
+    db.add(User(username=user.username, hashed_password=hashed_pw, is_admin=0, is_super_admin=0))
+    db.commit()
+    return {"message": "User created successfully"}
+
+@app.post("/api/login")
+def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.username == form_data.username).first()
+    if not user or not pwd_context.verify(form_data.password, user.hashed_password):
+        raise HTTPException(status_code=401, detail="Incorrect username or password")
+    
+    access_token = jwt.encode({"sub": user.username, "exp": datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)}, SECRET_KEY, algorithm=ALGORITHM)
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "is_admin": bool(user.is_admin),
+        "is_super_admin": bool(user.is_super_admin),
+    }
+
+@app.get("/api/me")
+def get_current_account(current_user: User = Depends(get_current_user)):
+    return {
+        "username": current_user.username,
+        "is_admin": bool(current_user.is_admin),
+        "is_super_admin": bool(current_user.is_super_admin),
+    }
+
+@app.get("/api/super-admin/users")
+def list_users_for_role_management(
+    db: Session = Depends(get_db),
+    super_admin: User = Depends(require_super_admin),
+):
+    users = db.query(User).order_by(User.username.asc()).all()
+    return [
+        {
+            "id": user.id,
+            "username": user.username,
+            "is_admin": bool(user.is_admin),
+            "is_super_admin": bool(user.is_super_admin),
+        }
+        for user in users
+    ]
+
+@app.patch("/api/super-admin/users/role")
+def assign_user_admin_role(
+    input: UserRoleInput,
+    db: Session = Depends(get_db),
+    super_admin: User = Depends(require_super_admin),
+):
+    user = db.query(User).filter(User.username == input.username).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if user.is_super_admin and not input.is_admin:
+        raise HTTPException(status_code=400, detail="Cannot remove the super admin role with this action.")
+    user.is_admin = 1 if input.is_admin else 0
+    db.commit()
+    return {
+        "username": user.username,
+        "is_admin": bool(user.is_admin),
+        "is_super_admin": bool(user.is_super_admin),
+    }
+
+@app.post("/api/super-admin/users")
+def create_admin_account(
+    input: CreateAdminInput,
+    db: Session = Depends(get_db),
+    super_admin: User = Depends(require_super_admin),
+):
+    username = input.username.strip()
+    password = input.password
+    if len(username) < 3:
+        raise HTTPException(status_code=400, detail="Username must be at least 3 characters.")
+    if len(password) < 8:
+        raise HTTPException(status_code=400, detail="Password must be at least 8 characters.")
+    if db.query(User).filter(User.username == username).first():
+        raise HTTPException(status_code=400, detail="Username already exists.")
+
+    admin = User(
+        username=username,
+        hashed_password=pwd_context.hash(password),
+        is_admin=1,
+        is_super_admin=0,
+    )
+    db.add(admin)
+    db.commit()
+    db.refresh(admin)
+    return {
+        "id": admin.id,
+        "username": admin.username,
+        "is_admin": True,
+        "is_super_admin": False,
+    }
+
+# --- TRANSLATION ROUTES ---
+@app.post("/api/translate")
+async def translate(
+    req: TranslateRequest, 
+    db: Session = Depends(get_db), 
+    current_user: Optional[User] = Depends(get_current_user_optional)
+):
+    if not req.text.strip():
+        raise HTTPException(status_code=400, detail="Text cannot be empty.")
+
+    load_dictionary()
+    translation = ""
+    
+    # English to Obolo
+    if req.source_lang == "en" and req.target_lang == "obolo":
+        text_lower = normalize_dictionary_key(req.text)
+        
+        # 1. DICTIONARY LOOKUP FIRST (Instant & Accurate)
+        if text_lower in dictionary:
+            translation = dictionary[text_lower]
+            logger.info(f"Dictionary hit: {text_lower} -> {translation}")
+            
+        # 2. AI FALLBACK (For sentences)
+        else:
+            translation = "This phrase is not in the simple dictionary yet."
+            logger.info("Dictionary miss: %s", req.text)
+
+    # Obolo to English
+    elif req.source_lang == "obolo" and req.target_lang == "en":
+        reverse_dict = {v.lower(): k for k, v in dictionary.items()}
+        text_lower = req.text.strip().lower()
+        if text_lower in reverse_dict:
+            translation = reverse_dict[text_lower]
+        else:
+            translation = "This phrase is not in the simple dictionary yet."
+
+    else:
+        raise HTTPException(status_code=400, detail="Unsupported language pair.")
+
+    # Save to history ONLY if user is logged in
+    if current_user:
+        session = None
+        if req.session_id:
+            session = db.query(ChatSession).filter(
+                ChatSession.id == req.session_id,
+                ChatSession.user_id == current_user.id,
+            ).first()
+        if not session:
+            session = ChatSession(user_id=current_user.id, title=req.text[:45])
+            db.add(session)
+            db.commit()
+            db.refresh(session)
+
+        history = ChatHistory(
+            user_id=current_user.id,
+            source_text=req.text,
+            translated_text=translation,
+            source_lang=req.source_lang,
+            target_lang=req.target_lang,
+            session_id=session.id,
+        )
+        db.add(history)
+        session.updated_at = datetime.utcnow().isoformat()
+        if session.title == "New translation":
+            session.title = req.text[:45]
+        db.commit()
+
+    return {"translation": translation, "session_id": session.id if current_user else None}
+
+# --- COMMUNITY DICTIONARY CONTRIBUTIONS ---
+@app.post("/api/dictionary/suggestions")
+def submit_dictionary_word(
+    submission: DictionarySubmission,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    english_word = normalize_dictionary_key(submission.english_word)
+    obolo_meaning = submission.obolo_meaning.strip()
+    if not english_word or not obolo_meaning:
+        raise HTTPException(status_code=400, detail="English word and Obolo meaning are required.")
+
+    suggestion = DictionarySuggestion(
+        submitted_by=current_user.id,
+        suggestion_type="addition",
+        english_word=english_word,
+        obolo_meaning=obolo_meaning,
+        reason=submission.reason.strip() if submission.reason else None,
+        status="pending",
+    )
+    db.add(suggestion)
+    db.commit()
+    db.refresh(suggestion)
+    return {"id": suggestion.id, "status": suggestion.status, "message": "Word submitted for review."}
+
+@app.get("/api/dictionary/suggestions")
+def list_dictionary_suggestions(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    suggestions = db.query(DictionarySuggestion).order_by(DictionarySuggestion.id.desc()).all()
+    result = []
+    for item in suggestions:
+        if not current_user.is_admin and item.status != "pending" and item.submitted_by != current_user.id:
+            continue
+        submitter = db.query(User).filter(User.id == item.submitted_by).first()
+        comments = db.query(SuggestionComment).filter(SuggestionComment.suggestion_id == item.id).order_by(SuggestionComment.id.asc()).all()
+        result.append({
+            "id": item.id,
+            "submitted_by": submitter.username if submitter else "Unknown",
+            "suggestion_type": item.suggestion_type,
+            "english_word": item.english_word,
+            "obolo_meaning": item.obolo_meaning,
+            "reason": item.reason,
+            "status": item.status,
+            "admin_note": item.admin_note,
+            "created_at": item.created_at,
+            "comments": [
+                {
+                    "id": comment.id,
+                    "username": (db.query(User).filter(User.id == comment.user_id).first() or User(username="Unknown")).username,
+                    "comment": comment.comment,
+                    "created_at": comment.created_at,
+                }
+                for comment in comments
+            ],
+        })
+    return result
+
+@app.post("/api/dictionary/suggestions/{suggestion_id}/comments")
+def comment_on_suggestion(
+    suggestion_id: int,
+    input: SuggestionCommentInput,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    suggestion = db.query(DictionarySuggestion).filter(DictionarySuggestion.id == suggestion_id).first()
+    if not suggestion:
+        raise HTTPException(status_code=404, detail="Submission not found.")
+    comment_text = input.comment.strip()
+    if not comment_text:
+        raise HTTPException(status_code=400, detail="Comment cannot be empty.")
+    comment = SuggestionComment(suggestion_id=suggestion.id, user_id=current_user.id, comment=comment_text)
+    db.add(comment)
+    db.commit()
+    return {"message": "Comment added."}
+
+@app.post("/api/dictionary/disputes")
+def dispute_dictionary_word(
+    dispute: DictionaryDispute,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    english_word = normalize_dictionary_key(dispute.english_word)
+    suggested_meaning = dispute.suggested_meaning.strip()
+    reason = dispute.reason.strip()
+    if not english_word or not suggested_meaning or not reason:
+        raise HTTPException(status_code=400, detail="Word, suggested meaning, and reason are required.")
+    load_dictionary()
+    current_meaning = dictionary.get(english_word)
+    if not current_meaning:
+        raise HTTPException(status_code=404, detail="This word is not currently in the dictionary.")
+
+    suggestion = DictionarySuggestion(
+        submitted_by=current_user.id,
+        suggestion_type="dispute",
+        english_word=english_word,
+        obolo_meaning=suggested_meaning,
+        reason=f"Current meaning: {current_meaning}\nDispute reason: {reason}",
+        status="pending",
+    )
+    db.add(suggestion)
+    db.commit()
+    db.refresh(suggestion)
+    return {"id": suggestion.id, "status": suggestion.status, "message": "Dispute submitted for review."}
+
+def update_dictionary_file(english_word: str, obolo_meaning: str):
+    dictionary_path = BACKEND_DIR / "obolo_dictionary.json"
+    raw_dictionary = {}
+    if dictionary_path.exists():
+        with open(dictionary_path, "r", encoding="utf-8") as file:
+            raw_dictionary = json.load(file)
+    normalized_entries = {
+        normalize_dictionary_key(key): value
+        for key, value in raw_dictionary.items()
+    }
+    normalized_entries[normalize_dictionary_key(english_word)] = obolo_meaning
+
+    preserved_entries = {}
+    for key, value in raw_dictionary.items():
+        normalized_key = normalize_dictionary_key(key)
+        preserved_entries[key] = normalized_entries.pop(normalized_key, value)
+    preserved_entries.update(normalized_entries)
+
+    temporary_path = dictionary_path.with_suffix(".json.tmp")
+    with open(temporary_path, "w", encoding="utf-8") as file:
+        json.dump(preserved_entries, file, ensure_ascii=False, indent=2)
+    temporary_path.replace(dictionary_path)
+    load_dictionary()
+
+@app.post("/api/admin/dictionary/suggestions/{suggestion_id}/review")
+def review_dictionary_suggestion(
+    suggestion_id: int,
+    review: ReviewSuggestion,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    suggestion = db.query(DictionarySuggestion).filter(DictionarySuggestion.id == suggestion_id).first()
+    if not suggestion:
+        raise HTTPException(status_code=404, detail="Submission not found.")
+    status = review.status.strip().lower()
+    if status not in {"approved", "rejected", "reviewer_approved"}:
+        raise HTTPException(status_code=400, detail="Status must be approved, reviewer_approved, or rejected.")
+
+    if status == "reviewer_approved" and not admin.is_super_admin and not admin.is_admin:
+        raise HTTPException(status_code=403, detail="Administrator access required.")
+
+    if status == "approved":
+        if not admin.is_super_admin:
+            raise HTTPException(status_code=403, detail="Only the super admin can give final approval.")
+        corrected_meaning = review.corrected_meaning.strip() if review.corrected_meaning else suggestion.obolo_meaning.strip()
+        if not corrected_meaning:
+            raise HTTPException(status_code=400, detail="A corrected Obolo meaning is required.")
+        update_dictionary_file(suggestion.english_word, corrected_meaning)
+
+    suggestion.status = status
+    suggestion.admin_note = review.admin_note.strip() if review.admin_note else None
+    suggestion.reviewed_at = datetime.utcnow().isoformat()
+    db.commit()
+    return {"message": f"Submission {status}.", "status": status}
+
+# --- CHAT SESSION & HISTORY ROUTES (Require Login) ---
+@app.post("/api/sessions")
+def create_chat_session(
+    input: CreateSessionInput,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    title = input.title.strip() if input.title and input.title.strip() else "New translation"
+    session = ChatSession(user_id=current_user.id, title=title)
+    db.add(session)
+    db.commit()
+    db.refresh(session)
+    return {"id": session.id, "title": session.title, "created_at": session.created_at}
+
+@app.get("/api/sessions")
+def list_chat_sessions(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    sessions = db.query(ChatSession).filter(
+        ChatSession.user_id == current_user.id
+    ).order_by(ChatSession.updated_at.desc(), ChatSession.id.desc()).all()
+    return [
+        {
+            "id": session.id,
+            "title": session.title,
+            "created_at": session.created_at,
+            "updated_at": session.updated_at,
+        }
+        for session in sessions
+    ]
+
+@app.get("/api/sessions/{session_id}")
+def get_chat_session(
+    session_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    session = db.query(ChatSession).filter(
+        ChatSession.id == session_id,
+        ChatSession.user_id == current_user.id,
+    ).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Chat session not found.")
+    history = db.query(ChatHistory).filter(
+        ChatHistory.session_id == session_id,
+        ChatHistory.user_id == current_user.id,
+    ).order_by(ChatHistory.id.asc()).all()
+    return {
+        "id": session.id,
+        "title": session.title,
+        "messages": [
+            {
+                "id": item.id,
+                "source_text": item.source_text,
+                "translated_text": item.translated_text,
+                "source_lang": item.source_lang,
+                "target_lang": item.target_lang,
+                "timestamp": item.timestamp,
+            }
+            for item in history
+        ],
+    }
+
+@app.patch("/api/sessions/{session_id}")
+def rename_chat_session(
+    session_id: int,
+    input: CreateSessionInput,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    title = input.title.strip() if input.title and input.title.strip() else ""
+    if not title:
+        raise HTTPException(status_code=400, detail="Session title cannot be empty.")
+    session = db.query(ChatSession).filter(
+        ChatSession.id == session_id,
+        ChatSession.user_id == current_user.id,
+    ).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Chat session not found.")
+    session.title = title
+    db.commit()
+    return {"id": session.id, "title": session.title}
+
+@app.delete("/api/sessions/{session_id}")
+def delete_chat_session(
+    session_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    session = db.query(ChatSession).filter(
+        ChatSession.id == session_id,
+        ChatSession.user_id == current_user.id,
+    ).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Chat session not found.")
+    db.query(ChatHistory).filter(ChatHistory.session_id == session_id).delete(synchronize_session=False)
+    db.delete(session)
+    db.commit()
+    return {"message": "Chat session deleted."}
+
+@app.get("/api/history")
+def get_history(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return db.query(ChatHistory).filter(
+        ChatHistory.user_id == current_user.id
+    ).order_by(ChatHistory.id.desc()).all()
+
+@app.post("/api/voice")
+async def process_voice(file: UploadFile = File(...), current_user: User = Depends(get_current_user)):
+    return {"message": f"Voice file {file.filename} received. Processing coming soon."}
+
+@app.post("/api/video")
+async def process_video(file: UploadFile = File(...), current_user: User = Depends(get_current_user)):
+    return {"message": f"Video file {file.filename} received. Processing coming soon."}

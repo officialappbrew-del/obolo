@@ -1,0 +1,499 @@
+import { useEffect, useState } from 'react';
+import { apiRequest } from './api.js';
+
+const emptyStats = {
+  translation_count: 0,
+  contribution_counts: {
+    total: 0,
+    additions: 0,
+    disputes: 0,
+    pending: 0,
+    reviewer_approved: 0,
+    approved: 0,
+    rejected: 0,
+    comments: 0,
+  },
+  contributions: [],
+};
+
+function MetricCard({ label, value, detail }) {
+  return (
+    <article className="dashboard-metric">
+      <span>{label}</span>
+      <strong>{value}</strong>
+      {detail && <small>{detail}</small>}
+    </article>
+  );
+}
+
+function Dashboard({ token, account, onNotice }) {
+  const isAdmin = Boolean(account?.is_admin || account?.is_super_admin);
+  const isSuperAdmin = Boolean(account?.is_super_admin);
+  const [period, setPeriod] = useState('day');
+  const [personal, setPersonal] = useState(emptyStats);
+  const [analytics, setAnalytics] = useState(null);
+  const [suggestions, setSuggestions] = useState([]);
+  const [users, setUsers] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [submittingKind, setSubmittingKind] = useState(null);
+  const [reviewingAction, setReviewingAction] = useState(null);
+  const [submissionForm, setSubmissionForm] = useState({ word: '', meaning: '', reason: '' });
+  const [disputeForm, setDisputeForm] = useState({ word: '', meaning: '', reason: '' });
+  const [adminForm, setAdminForm] = useState({ username: '', password: '' });
+  const [reviewValues, setReviewValues] = useState({});
+  const [commentValues, setCommentValues] = useState({});
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    Promise.all([
+      apiRequest('/api/dashboard/me', { token }),
+      apiRequest('/api/dictionary/suggestions', { token }),
+    ])
+      .then(([ownStats, allSuggestions]) => {
+        if (!active) return;
+        setPersonal(ownStats);
+        setSuggestions(allSuggestions);
+      })
+      .catch((error) => {
+        if (active) onNotice(error.message, 'error');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [token, onNotice]);
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setAnalytics(null);
+      return undefined;
+    }
+
+    let active = true;
+    setAnalyticsLoading(true);
+    apiRequest(`/api/dashboard/analytics?period=${period}`, { token })
+      .then((data) => {
+        if (active) setAnalytics(data);
+      })
+      .catch((error) => {
+        if (active) onNotice(error.message, 'error');
+      })
+      .finally(() => {
+        if (active) setAnalyticsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [token, isAdmin, period, onNotice]);
+
+  useEffect(() => {
+    if (!isSuperAdmin) {
+      setUsers([]);
+      return undefined;
+    }
+
+    let active = true;
+    setUsersLoading(true);
+    apiRequest('/api/super-admin/users', { token })
+      .then((data) => {
+        if (active) setUsers(data);
+      })
+      .catch((error) => {
+        if (active) onNotice(error.message, 'error');
+      })
+      .finally(() => {
+        if (active) setUsersLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [token, isSuperAdmin, onNotice]);
+
+  function setFormValue(setter, key, value) {
+    setter((current) => ({ ...current, [key]: value }));
+  }
+
+  async function refreshPersonal() {
+    const [ownStats, allSuggestions] = await Promise.all([
+      apiRequest('/api/dashboard/me', { token }),
+      apiRequest('/api/dictionary/suggestions', { token }),
+    ]);
+    setPersonal(ownStats);
+    setSuggestions(allSuggestions);
+  }
+
+  async function submitWord(event, isDispute) {
+    event.preventDefault();
+    if (submittingKind) return;
+    const form = isDispute ? disputeForm : submissionForm;
+    const payload = isDispute
+      ? { english_word: form.word, suggested_meaning: form.meaning, reason: form.reason }
+      : { english_word: form.word, obolo_meaning: form.meaning, reason: form.reason };
+
+    setSubmittingKind(isDispute ? 'dispute' : 'addition');
+    try {
+      await apiRequest(isDispute ? '/api/dictionary/disputes' : '/api/dictionary/suggestions', {
+        token,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (isDispute) setDisputeForm({ word: '', meaning: '', reason: '' });
+      else setSubmissionForm({ word: '', meaning: '', reason: '' });
+      await refreshPersonal();
+      onNotice('Submitted successfully. You can track its status below.', 'success');
+    } catch (error) {
+      onNotice(error.message, 'error');
+    } finally {
+      setSubmittingKind(null);
+    }
+  }
+
+  async function reviewSuggestion(item, status) {
+    if (reviewingAction) return;
+    const actionKey = `${item.id}:${status}`;
+    const values = reviewValues[item.id] || {};
+    setReviewingAction(actionKey);
+    try {
+      await apiRequest(`/api/admin/dictionary/suggestions/${item.id}/review`, {
+        token,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          status,
+          corrected_meaning: status === 'approved' ? values.meaning || item.obolo_meaning : null,
+          admin_note: values.note || null,
+        }),
+      });
+      await refreshPersonal();
+      onNotice(`Submission ${status.replace('_', ' ')}.`, 'success');
+    } catch (error) {
+      onNotice(error.message, 'error');
+    } finally {
+      setReviewingAction(null);
+    }
+  }
+
+  async function addComment(itemId) {
+    const comment = (commentValues[itemId] || '').trim();
+    if (!comment) {
+      onNotice('Enter a comment first.', 'error');
+      return;
+    }
+    try {
+      await apiRequest(`/api/dictionary/suggestions/${itemId}/comments`, {
+        token,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ comment }),
+      });
+      setCommentValues((current) => ({ ...current, [itemId]: '' }));
+      await refreshPersonal();
+      onNotice('Comment added.', 'success');
+    } catch (error) {
+      onNotice(error.message, 'error');
+    }
+  }
+
+  async function createAdmin(event) {
+    event.preventDefault();
+    try {
+      await apiRequest('/api/super-admin/users', {
+        token,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(adminForm),
+      });
+      setAdminForm({ username: '', password: '' });
+      setUsers(await apiRequest('/api/super-admin/users', { token }));
+      onNotice('Administrator account created.', 'success');
+    } catch (error) {
+      onNotice(error.message, 'error');
+    }
+  }
+
+  async function toggleAdmin(user) {
+    try {
+      await apiRequest('/api/super-admin/users/role', {
+        token,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: user.username, is_admin: !user.is_admin }),
+      });
+      setUsers(await apiRequest('/api/super-admin/users', { token }));
+      onNotice(user.is_admin ? 'Administrator access removed.' : 'Administrator access granted.', 'success');
+    } catch (error) {
+      onNotice(error.message, 'error');
+    }
+  }
+
+  const reviewQueue = suggestions.filter((item) => (
+    isSuperAdmin
+      ? ['pending', 'reviewer_approved'].includes(item.status)
+      : item.status === 'pending'
+  ));
+  const maxTranslations = Math.max(
+    1,
+    ...(analytics?.timeline || []).map((item) => item.translations),
+  );
+  const counts = personal.contribution_counts;
+
+  if (!account) {
+    return <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading your dashboard...</p>;
+  }
+
+  return (
+    <div className="dashboard">
+      <div className="dashboard-title">
+        <div>
+          <h1>Dashboard</h1>
+          <p>Welcome, {account.username}. Review your contributions and activity.</p>
+        </div>
+      </div>
+
+      <section className="dashboard-section">
+        <h2>Your contribution summary</h2>
+        <div className="dashboard-metrics">
+          <MetricCard label="Word contributions" value={counts.total} detail={`${counts.additions} additions · ${counts.disputes} disputes`} />
+          <MetricCard label="Approved" value={counts.approved} detail={`${counts.pending} awaiting review`} />
+          <MetricCard label="Community comments" value={counts.comments} />
+          <MetricCard label="Your translations" value={personal.translation_count} />
+        </div>
+      </section>
+
+      {isAdmin && (
+        <section className="dashboard-section">
+          <div className="dashboard-section-heading">
+            <div>
+              <h2>Global translation analytics</h2>
+              <p>Usage data is based on signed-in translations saved to history.</p>
+            </div>
+            <label className="dashboard-period">
+              <span>Group by</span>
+              <select value={period} onChange={(event) => setPeriod(event.target.value)}>
+                <option value="day">Day</option>
+                <option value="week">Week</option>
+                <option value="month">Month</option>
+              </select>
+            </label>
+          </div>
+          <div className="dashboard-metrics">
+            <MetricCard label="All-time translations" value={analytics?.total_translations ?? '—'} />
+            <MetricCard label="Translations in period" value={analytics?.period_translations ?? '—'} />
+            <MetricCard label="Live dictionary words" value={analytics?.dictionary_word_count ?? '—'} />
+            <MetricCard label="Dictionary submissions" value={analytics?.dictionary_submissions ?? '—'} />
+            <MetricCard label="Contributors" value={analytics?.contributors ?? '—'} />
+          </div>
+          {analyticsLoading
+            ? <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading analytics...</p>
+            : (
+              <div className="dashboard-analytics-grid">
+                <div className="analytics-panel">
+                  <h3>Translations by {period}</h3>
+                  <div className={`analytics-chart ${period === 'day' ? 'daily-chart' : ''}`}>
+                    {(analytics?.timeline || []).map((item) => (
+                      <div className="chart-column" key={item.label} title={`${item.label}: ${item.translations} translations`}>
+                        <span className="chart-value">{item.translations || ''}</span>
+                        <div
+                          className="chart-bar"
+                          style={{ height: `${Math.max(3, (item.translations / maxTranslations) * 100)}%` }}
+                        />
+                        <small>{item.label}</small>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div className="analytics-panel">
+                  <h3>Most translated words</h3>
+                  {analytics?.popular_words?.length
+                    ? (
+                      <ol className="popular-word-list">
+                        {analytics.popular_words.map((item) => (
+                          <li key={item.word}>
+                            <span>{item.word}</span><strong>{item.count}</strong>
+                          </li>
+                        ))}
+                      </ol>
+                    )
+                    : <p>No saved translation terms for this period yet.</p>}
+                </div>
+              </div>
+            )}
+        </section>
+      )}
+
+      <section className="dashboard-section">
+        <h2>Contribute to the dictionary</h2>
+        <div className="community-grid">
+          <form className="community-panel" onSubmit={(event) => submitWord(event, false)}>
+            <h3>Add a word</h3>
+            <input required value={submissionForm.word} onChange={(event) => setFormValue(setSubmissionForm, 'word', event.target.value)} placeholder="English word or phrase" />
+            <input required value={submissionForm.meaning} onChange={(event) => setFormValue(setSubmissionForm, 'meaning', event.target.value)} placeholder="Obolo meaning" />
+            <textarea value={submissionForm.reason} onChange={(event) => setFormValue(setSubmissionForm, 'reason', event.target.value)} placeholder="Reason or source (optional)" />
+            <button className="action-btn" type="submit" disabled={Boolean(submittingKind)}>
+              {submittingKind === 'addition'
+                ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Submitting...</>
+                : 'Submit for review'}
+            </button>
+          </form>
+          <form className="community-panel" onSubmit={(event) => submitWord(event, true)}>
+            <h3>Dispute a meaning</h3>
+            <input required value={disputeForm.word} onChange={(event) => setFormValue(setDisputeForm, 'word', event.target.value)} placeholder="English word or phrase" />
+            <input required value={disputeForm.meaning} onChange={(event) => setFormValue(setDisputeForm, 'meaning', event.target.value)} placeholder="Correct Obolo meaning" />
+            <textarea required value={disputeForm.reason} onChange={(event) => setFormValue(setDisputeForm, 'reason', event.target.value)} placeholder="Explain why the current meaning is incorrect" />
+            <button className="action-btn" type="submit" disabled={Boolean(submittingKind)}>
+              {submittingKind === 'dispute'
+                ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Submitting dispute...</>
+                : 'Submit dispute'}
+            </button>
+          </form>
+        </div>
+      </section>
+
+      <section className="dashboard-section">
+        <h2>Your word contributions</h2>
+        {loading
+          ? <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading your contributions...</p>
+          : personal.contributions.length
+            ? personal.contributions.map((item) => (
+              <article className="suggestion-card" key={item.id}>
+                <div className="suggestion-meta">
+                  <span>{item.suggestion_type} · {item.created_at ? new Date(item.created_at).toLocaleDateString() : ''}</span>
+                  <span className={`status-badge ${item.status}`}>{item.status.replace('_', ' ')}</span>
+                </div>
+                <strong>{item.english_word}</strong> → {item.obolo_meaning}
+                {item.reason && <p>{item.reason}</p>}
+                {item.admin_note && <p><strong>Admin note:</strong> {item.admin_note}</p>}
+              </article>
+            ))
+            : <p>You have not submitted any words or disputes yet.</p>}
+      </section>
+
+      {isAdmin && (
+        <section className="dashboard-section">
+          <h2>Moderation queue</h2>
+          {loading
+            ? <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading submissions...</p>
+            : reviewQueue.length
+              ? reviewQueue.map((item) => {
+                const values = reviewValues[item.id] || {};
+                return (
+                  <article className="suggestion-card moderation-card" key={item.id}>
+                    <div className="suggestion-meta">
+                      <span>{item.submitted_by} · {item.suggestion_type}</span>
+                      <span className={`status-badge ${item.status}`}>{item.status.replace('_', ' ')}</span>
+                    </div>
+                    <strong>{item.english_word}</strong> → {item.obolo_meaning}
+                    {item.reason && <p>{item.reason}</p>}
+                    {(item.comments || []).map((comment) => (
+                      <div className="comment-row" key={comment.id}>
+                        <strong>{comment.username}:</strong> {comment.comment}
+                      </div>
+                    ))}
+                    <div className="review-actions dashboard-review-actions">
+                      <input
+                        aria-label={`Corrected meaning for ${item.english_word}`}
+                        value={values.meaning ?? item.obolo_meaning}
+                        onChange={(event) => setReviewValues((current) => ({
+                          ...current,
+                          [item.id]: { ...values, meaning: event.target.value },
+                        }))}
+                        placeholder="Corrected meaning"
+                      />
+                      <input
+                        aria-label={`Admin note for ${item.english_word}`}
+                        value={values.note || ''}
+                        onChange={(event) => setReviewValues((current) => ({
+                          ...current,
+                          [item.id]: { ...values, note: event.target.value },
+                        }))}
+                        placeholder="Admin note"
+                      />
+                      {isSuperAdmin
+                        ? (
+                          <button
+                            className="approve-btn"
+                            type="button"
+                            disabled={Boolean(reviewingAction)}
+                            onClick={() => reviewSuggestion(item, 'approved')}
+                          >
+                            {reviewingAction === `${item.id}:approved`
+                              ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Approving...</>
+                              : 'Final approve'}
+                          </button>
+                        )
+                        : (
+                          <button
+                            className="approve-btn"
+                            type="button"
+                            disabled={Boolean(reviewingAction)}
+                            onClick={() => reviewSuggestion(item, 'reviewer_approved')}
+                          >
+                            {reviewingAction === `${item.id}:reviewer_approved`
+                              ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Sending...</>
+                              : 'Send for final approval'}
+                          </button>
+                        )}
+                      {item.status !== 'rejected'
+                        ? (
+                          <button
+                            className="reject-btn"
+                            type="button"
+                            disabled={Boolean(reviewingAction)}
+                            onClick={() => reviewSuggestion(item, 'rejected')}
+                          >
+                            {reviewingAction === `${item.id}:rejected`
+                              ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Rejecting...</>
+                              : 'Reject'}
+                          </button>
+                        )
+                        : null}
+                    </div>
+                  </article>
+                );
+              })
+              : <p>No submissions are waiting for review.</p>}
+        </section>
+      )}
+
+      {isSuperAdmin && (
+        <section className="dashboard-section">
+          <h2>Manage administrators</h2>
+          <form className="super-admin-create" onSubmit={createAdmin}>
+            <input required minLength={3} value={adminForm.username} onChange={(event) => setFormValue(setAdminForm, 'username', event.target.value)} placeholder="Admin username" />
+            <input required minLength={8} type="password" value={adminForm.password} onChange={(event) => setFormValue(setAdminForm, 'password', event.target.value)} placeholder="Temporary password" />
+            <button className="approve-btn" type="submit">Create admin account</button>
+          </form>
+          <h3>All users and roles</h3>
+          {usersLoading
+            ? <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading users...</p>
+            : users.length
+              ? users.map((user) => (
+                <div className="suggestion-card user-role-row" key={user.id}>
+                  <strong>{user.username}</strong>
+                  <span className={`status-badge ${user.is_admin || user.is_super_admin ? 'approved' : 'pending'}`}>
+                    {user.is_super_admin ? 'Super admin' : user.is_admin ? 'Admin' : 'User'}
+                  </span>
+                  {!user.is_super_admin && (
+                    <button className="approve-btn" type="button" onClick={() => toggleAdmin(user)}>
+                      {user.is_admin ? 'Remove admin' : 'Make admin'}
+                    </button>
+                  )}
+                </div>
+              ))
+              : <p>No user accounts found.</p>}
+        </section>
+      )}
+    </div>
+  );
+}
+
+export default Dashboard;
