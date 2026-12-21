@@ -15,6 +15,7 @@ const emptyStats = {
     comments: 0,
   },
   contributions: [],
+  translation_disputes: [],
   pagination: { page: 1, page_size: 10, total_items: 0, total_pages: 0 },
 };
 
@@ -31,6 +32,7 @@ function MetricCard({ label, value, detail }) {
 function Dashboard({ token, account, onNotice }) {
   const isAdmin = Boolean(account?.is_admin || account?.is_super_admin);
   const isSuperAdmin = Boolean(account?.is_super_admin);
+  const [accountTab, setAccountTab] = useState('overview');
   const [period, setPeriod] = useState('day');
   const [personal, setPersonal] = useState(emptyStats);
   const [analytics, setAnalytics] = useState(null);
@@ -38,13 +40,26 @@ function Dashboard({ token, account, onNotice }) {
   const [untranslatedSearches, setUntranslatedSearches] = useState([]);
   const [untranslatedSearchTranslations, setUntranslatedSearchTranslations] = useState({});
   const [translationDisputes, setTranslationDisputes] = useState([]);
+  const [disputeResolutionNotes, setDisputeResolutionNotes] = useState({});
+  const [resolvingDispute, setResolvingDispute] = useState(null);
   const [users, setUsers] = useState([]);
+  const [dictionaryEntries, setDictionaryEntries] = useState([]);
+  const [dictionaryPagination, setDictionaryPagination] = useState({ page: 1, page_size: 15, total_items: 0, total_pages: 0 });
+  const [dictionarySearchInput, setDictionarySearchInput] = useState('');
+  const [dictionarySearch, setDictionarySearch] = useState('');
+  const [dictionaryPage, setDictionaryPage] = useState(1);
+  const [dictionaryRevision, setDictionaryRevision] = useState(0);
+  const [editingDictionaryWord, setEditingDictionaryWord] = useState(null);
+  const [dictionaryWordEdit, setDictionaryWordEdit] = useState('');
+  const [dictionaryMeaningEdit, setDictionaryMeaningEdit] = useState('');
   const [loading, setLoading] = useState(true);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [untranslatedSearchesLoading, setUntranslatedSearchesLoading] = useState(false);
   const [addingTranslationFor, setAddingTranslationFor] = useState(null);
   const [translationDisputesLoading, setTranslationDisputesLoading] = useState(false);
   const [usersLoading, setUsersLoading] = useState(false);
+  const [dictionaryEntriesLoading, setDictionaryEntriesLoading] = useState(false);
+  const [savingDictionaryWord, setSavingDictionaryWord] = useState(false);
   const [submittingKind, setSubmittingKind] = useState(null);
   const [reviewingAction, setReviewingAction] = useState(null);
   const [contributionPage, setContributionPage] = useState(1);
@@ -185,6 +200,36 @@ function Dashboard({ token, account, onNotice }) {
       active = false;
     };
   }, [token, isSuperAdmin, onNotice]);
+
+  useEffect(() => {
+    if (!isSuperAdmin || accountTab !== 'dictionary') {
+      return undefined;
+    }
+
+    let active = true;
+    setDictionaryEntriesLoading(true);
+    const query = new URLSearchParams({
+      search: dictionarySearch,
+      page: String(dictionaryPage),
+      page_size: '15',
+    });
+    apiRequest(`/api/admin/dictionary/entries?${query}`, { token })
+      .then((data) => {
+        if (!active) return;
+        setDictionaryEntries(data.entries);
+        setDictionaryPagination(data.pagination);
+      })
+      .catch((error) => {
+        if (active) onNotice(error.message, 'error');
+      })
+      .finally(() => {
+        if (active) setDictionaryEntriesLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [token, isSuperAdmin, accountTab, dictionarySearch, dictionaryPage, dictionaryRevision, onNotice]);
 
   function setFormValue(setter, key, value) {
     setter((current) => ({ ...current, [key]: value }));
@@ -329,6 +374,40 @@ function Dashboard({ token, account, onNotice }) {
     }
   }
 
+  async function reviewTranslationDispute(item, status) {
+    if (resolvingDispute) return;
+    const adminNote = (disputeResolutionNotes[item.id] ?? item.admin_note ?? '').trim();
+    if (status !== 'pending' && !adminNote) {
+      onNotice('Add a note before resolving or dismissing this report.', 'error');
+      return;
+    }
+
+    const action = `${item.id}:${status}`;
+    setResolvingDispute(action);
+    try {
+      const updated = await apiRequest(`/api/admin/translation-disputes/${item.id}`, {
+        token,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status, admin_note: adminNote }),
+      });
+      setTranslationDisputes((current) => current.map((dispute) => (
+        dispute.id === item.id
+          ? { ...dispute, status: updated.status, admin_note: updated.admin_note }
+          : dispute
+      )));
+      setDisputeResolutionNotes((current) => ({
+        ...current,
+        [item.id]: updated.admin_note || '',
+      }));
+      onNotice(updated.message, 'success');
+    } catch (error) {
+      onNotice(error.message, 'error');
+    } finally {
+      setResolvingDispute(null);
+    }
+  }
+
   async function createAdmin(event) {
     event.preventDefault();
     try {
@@ -361,6 +440,53 @@ function Dashboard({ token, account, onNotice }) {
     }
   }
 
+  async function saveDictionaryMeaning(item) {
+    if (savingDictionaryWord) return;
+    const word = dictionaryWordEdit.trim();
+    const meaning = dictionaryMeaningEdit.trim();
+    if (!word || !meaning) {
+      onNotice('Enter both the English word and its Obolo meaning.', 'error');
+      return;
+    }
+    setSavingDictionaryWord(true);
+    try {
+      const savedEntry = await apiRequest('/api/admin/dictionary/entries', {
+        token,
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          original_english_word: item.english_word,
+          english_word: word,
+          obolo_meaning: meaning,
+        }),
+      });
+      setEditingDictionaryWord(null);
+      setDictionaryWordEdit('');
+      setDictionaryMeaningEdit('');
+      setDictionaryEntries((current) => current
+        .filter((entry) => (
+          entry.english_word === item.english_word
+          || entry.english_word !== savedEntry.english_word
+        ))
+        .map((entry) => (
+          entry.english_word === item.english_word
+            ? {
+              ...entry,
+              english_word: savedEntry.english_word,
+              obolo_meaning: meaning,
+              source: 'approved',
+            }
+            : entry
+        )));
+      setDictionaryRevision((revision) => revision + 1);
+      onNotice('Dictionary entry updated.', 'success');
+    } catch (error) {
+      onNotice(error.message, 'error');
+    } finally {
+      setSavingDictionaryWord(false);
+    }
+  }
+
   const reviewQueue = suggestions.filter((item) => (
     isSuperAdmin
       ? ['pending', 'reviewer_approved'].includes(item.status)
@@ -371,6 +497,15 @@ function Dashboard({ token, account, onNotice }) {
     ...(analytics?.timeline || []).map((item) => item.translations),
   );
   const counts = personal.contribution_counts;
+  const accountTabs = [
+    { id: 'overview', label: 'Overview', icon: 'fa-house' },
+    { id: 'contributions', label: 'Contributions', icon: 'fa-book-open' },
+    ...(isAdmin ? [{ id: 'review', label: 'Review queue', icon: 'fa-clipboard-check' }] : []),
+    ...(isSuperAdmin ? [
+      { id: 'dictionary', label: 'Dictionary', icon: 'fa-book' },
+      { id: 'users', label: 'Users & roles', icon: 'fa-users' },
+    ] : []),
+  ];
 
   if (!account) {
     return <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading your account...</p>;
@@ -385,6 +520,24 @@ function Dashboard({ token, account, onNotice }) {
         </div>
       </div>
 
+      <nav className="account-tabs" aria-label="Account sections" role="tablist">
+        {accountTabs.map((tab) => (
+          <button
+            className={`account-tab ${accountTab === tab.id ? 'active' : ''}`}
+            type="button"
+            role="tab"
+            aria-selected={accountTab === tab.id}
+            key={tab.id}
+            onClick={() => setAccountTab(tab.id)}
+          >
+            <i className={`fa-solid ${tab.icon}`} aria-hidden="true" />
+            {tab.label}
+          </button>
+        ))}
+      </nav>
+
+      {accountTab === 'overview' && (
+      <>
       <section className="dashboard-section">
         <h2>Your contribution summary</h2>
         <div className="dashboard-metrics">
@@ -408,6 +561,7 @@ function Dashboard({ token, account, onNotice }) {
                 <option value="day">Day</option>
                 <option value="week">Week</option>
                 <option value="month">Month</option>
+                <option value="year">Year</option>
               </select>
             </label>
           </div>
@@ -424,7 +578,7 @@ function Dashboard({ token, account, onNotice }) {
               <div className="dashboard-analytics-grid">
                 <div className="analytics-panel">
                   <h3>Translations by {period}</h3>
-                  <div className={`analytics-chart ${period === 'day' ? 'daily-chart' : ''}`}>
+                  <div className={`analytics-chart ${period}-chart`}>
                     {(analytics?.timeline || []).map((item) => (
                       <div className="chart-column" key={item.label} title={`${item.label}: ${item.translations} translations`}>
                         <span className="chart-value">{item.translations || ''}</span>
@@ -455,7 +609,11 @@ function Dashboard({ token, account, onNotice }) {
             )}
         </section>
       )}
+      </>
+      )}
 
+      {accountTab === 'contributions' && (
+      <>
       <section className="dashboard-section">
         <h2>Contribute to the dictionary</h2>
         <div className="community-grid">
@@ -493,6 +651,29 @@ function Dashboard({ token, account, onNotice }) {
             </button>
           </form>
         </div>
+      </section>
+
+      <section className="dashboard-section">
+        <h2>Your translation reports</h2>
+        {personal.translation_disputes?.length
+          ? (
+            <div className="user-dispute-list">
+              {personal.translation_disputes.map((item) => (
+                <article className="user-dispute-row" key={item.id}>
+                  <div className="suggestion-meta">
+                    <span>{item.created_at ? new Date(item.created_at).toLocaleDateString() : ''}</span>
+                    <span className={`status-badge ${item.status}`}>
+                      {item.status === 'pending' ? 'Pending review' : item.status === 'resolved' ? 'Resolved' : 'Dismissed'}
+                    </span>
+                  </div>
+                  <p><strong>{item.source_text}</strong> → {item.translated_text}</p>
+                  <p><strong>Your reason:</strong> {item.reason}</p>
+                  {item.admin_note && <p><strong>Admin response:</strong> {item.admin_note}</p>}
+                </article>
+              ))}
+            </div>
+          )
+          : <p>You haven't reported a translation yet.</p>}
       </section>
 
       <section className="dashboard-section">
@@ -605,8 +786,10 @@ function Dashboard({ token, account, onNotice }) {
           </div>
         )}
       </section>
+      </>
+      )}
 
-      {isAdmin && (
+      {isAdmin && accountTab === 'review' && (
         <section className="dashboard-section">
           <h2>Moderation queue</h2>
           {loading
@@ -693,7 +876,7 @@ function Dashboard({ token, account, onNotice }) {
         </section>
       )}
 
-      {isAdmin && (
+      {isAdmin && accountTab === 'review' && (
         <section className="dashboard-section">
           <h2>Translation result disputes</h2>
           <p>Reports submitted by users about translations that may be inaccurate.</p>
@@ -704,67 +887,293 @@ function Dashboard({ token, account, onNotice }) {
                 <article className="suggestion-card" key={item.id}>
                   <div className="suggestion-meta">
                     <span>{item.username} · {item.created_at ? new Date(item.created_at).toLocaleDateString() : ''}</span>
-                    <span className={`status-badge ${item.status}`}>{item.status.replace('_', ' ')}</span>
+                    <span className={`status-badge ${item.status}`}>
+                      {item.status === 'pending' ? 'Pending' : item.status === 'resolved' ? 'Resolved' : 'Dismissed'}
+                    </span>
                   </div>
                   <p><strong>Original ({item.source_lang}):</strong> {item.source_text}</p>
                   <p><strong>Translation ({item.target_lang}):</strong> {item.translated_text}</p>
                   <p><strong>Reason:</strong> {item.reason}</p>
-                  {item.admin_note && <p><strong>Admin note:</strong> {item.admin_note}</p>}
+                  <div className="dispute-review-actions">
+                    <label>
+                      Resolution note (visible to the user)
+                      <textarea
+                        rows="2"
+                        maxLength={2000}
+                        value={disputeResolutionNotes[item.id] ?? item.admin_note ?? ''}
+                        onChange={(event) => setDisputeResolutionNotes((current) => ({
+                          ...current,
+                          [item.id]: event.target.value,
+                        }))}
+                        placeholder="Explain what was reviewed or changed"
+                      />
+                    </label>
+                    <div className="dispute-review-buttons">
+                      {item.status === 'pending'
+                        ? (
+                          <>
+                            <button
+                              className="approve-btn"
+                              type="button"
+                              disabled={Boolean(resolvingDispute)}
+                              onClick={() => reviewTranslationDispute(item, 'resolved')}
+                            >
+                              {resolvingDispute === `${item.id}:resolved`
+                                ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Resolving...</>
+                                : 'Mark resolved'}
+                            </button>
+                            <button
+                              className="reject-btn"
+                              type="button"
+                              disabled={Boolean(resolvingDispute)}
+                              onClick={() => reviewTranslationDispute(item, 'dismissed')}
+                            >
+                              {resolvingDispute === `${item.id}:dismissed`
+                                ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Dismissing...</>
+                                : 'Dismiss'}
+                            </button>
+                          </>
+                        )
+                        : (
+                          <>
+                            <button
+                              className="approve-btn"
+                              type="button"
+                              disabled={Boolean(resolvingDispute)}
+                              onClick={() => reviewTranslationDispute(item, item.status)}
+                            >
+                              {resolvingDispute === `${item.id}:${item.status}`
+                                ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Saving...</>
+                                : 'Update outcome'}
+                            </button>
+                            <button
+                              className="clear-filters-btn"
+                              type="button"
+                              disabled={Boolean(resolvingDispute)}
+                              onClick={() => reviewTranslationDispute(item, 'pending')}
+                            >
+                              {resolvingDispute === `${item.id}:pending`
+                                ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Reopening...</>
+                                : 'Reopen'}
+                            </button>
+                          </>
+                        )}
+                    </div>
+                  </div>
                 </article>
               ))
               : <p>No translation disputes have been submitted.</p>}
         </section>
       )}
 
-      {isAdmin && (
-        <section className="dashboard-section">
-          <h2>Words users couldn't find</h2>
-          <p>Unavailable searches are grouped by language and frequency so common missing words are easy to prioritize.</p>
+      {isAdmin && accountTab === 'review' && (
+        <section className="dashboard-section unavailable-words-section">
+          <div className="dashboard-section-heading unavailable-words-heading">
+            <div>
+              <h2>Words users couldn't find</h2>
+              <p>Most-searched missing words, ready for review.</p>
+            </div>
+            <span className="queue-count">{untranslatedSearches.length} in queue</span>
+          </div>
           {untranslatedSearchesLoading
             ? <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading unavailable searches...</p>
             : untranslatedSearches.length
-              ? untranslatedSearches.map((item) => (
-                <article className="suggestion-card" key={item.id}>
-                  <div className="suggestion-meta">
-                    <span>{item.source_lang.toUpperCase()} → {item.target_lang.toUpperCase()} · {item.search_count} searches · last searched {new Date(item.last_searched_at).toLocaleDateString()}</span>
-                    <span className={`status-badge ${item.status}`}>{item.status === 'reviewer_approved' ? 'awaiting final approval' : item.status.replace('_', ' ')}</span>
-                  </div>
-                  <strong>{item.searched_text}</strong>
-                  {item.status === 'pending' && (
-                    <form
-                      className="untranslated-search-action"
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        addTranslationForSearch(item);
-                      }}
-                    >
-                      <label>
-                        Translation in {item.target_lang === 'en' ? 'English' : 'Obolo'}
-                        <input
-                          required
-                          maxLength={300}
-                          value={untranslatedSearchTranslations[item.id] || ''}
-                          onChange={(event) => setUntranslatedSearchTranslations((current) => ({
-                            ...current,
-                            [item.id]: event.target.value,
-                          }))}
-                          placeholder="Enter the translation"
-                        />
-                      </label>
-                      <button className="approve-btn" type="submit" disabled={Boolean(addingTranslationFor)}>
-                        {addingTranslationFor === item.id
-                          ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Adding...</>
-                          : isSuperAdmin ? 'Add to dictionary' : 'Send for final approval'}
-                      </button>
-                    </form>
-                  )}
-                </article>
-              ))
+              ? (
+                <div className="untranslated-search-list">
+                  {untranslatedSearches.map((item) => (
+                    <article className="untranslated-search-card" key={item.id}>
+                      <div className="untranslated-search-info">
+                        <div className="untranslated-search-topline">
+                          <strong>{item.searched_text}</strong>
+                          <span className={`status-badge ${item.status}`}>
+                            {item.status === 'reviewer_approved' ? 'Awaiting approval' : 'Pending'}
+                          </span>
+                        </div>
+                        <small>
+                          {item.source_lang.toUpperCase()} → {item.target_lang.toUpperCase()}
+                          {' · '}{item.search_count} searches
+                          {' · '}{new Date(item.last_searched_at).toLocaleDateString()}
+                        </small>
+                      </div>
+                      {item.status === 'pending' && (
+                        <form
+                          className="untranslated-search-action"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            addTranslationForSearch(item);
+                          }}
+                        >
+                          <label>
+                            Translation in {item.target_lang === 'en' ? 'English' : 'Obolo'}
+                            <input
+                              required
+                              maxLength={300}
+                              value={untranslatedSearchTranslations[item.id] || ''}
+                              onChange={(event) => setUntranslatedSearchTranslations((current) => ({
+                                ...current,
+                                [item.id]: event.target.value,
+                              }))}
+                              placeholder="Enter translation"
+                            />
+                          </label>
+                          <button className="approve-btn" type="submit" disabled={Boolean(addingTranslationFor)}>
+                            {addingTranslationFor === item.id
+                              ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Adding...</>
+                              : isSuperAdmin ? 'Add' : 'Submit'}
+                          </button>
+                        </form>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              )
               : <p>No unavailable word searches have been recorded.</p>}
         </section>
       )}
 
-      {isSuperAdmin && (
+      {isSuperAdmin && accountTab === 'dictionary' && (
+        <section className="dashboard-section">
+          <div className="dashboard-section-heading">
+            <div>
+              <h2>Manage dictionary entries</h2>
+              <p>Correct word spellings and meanings for approved and built-in entries.</p>
+            </div>
+          </div>
+          <form
+            className="dictionary-search-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              setDictionaryPage(1);
+              setDictionarySearch(dictionarySearchInput.trim());
+            }}
+          >
+            <input
+              value={dictionarySearchInput}
+              onChange={(event) => setDictionarySearchInput(event.target.value)}
+              placeholder="Search words or meanings"
+              aria-label="Search dictionary entries"
+            />
+            <button className="approve-btn" type="submit">Search</button>
+            {(dictionarySearch || dictionarySearchInput) && (
+              <button
+                className="clear-filters-btn"
+                type="button"
+                onClick={() => {
+                  setDictionaryPage(1);
+                  setDictionarySearch('');
+                  setDictionarySearchInput('');
+                }}
+              >
+                Clear
+              </button>
+            )}
+          </form>
+          {dictionaryEntriesLoading
+            ? <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading dictionary entries...</p>
+            : dictionaryEntries.length
+              ? (
+                <div className="dictionary-entry-list">
+                  {dictionaryEntries.map((item) => (
+                    <article className="dictionary-entry-row" key={item.english_word}>
+                      <div className="dictionary-entry-word">
+                        <strong>{item.english_word}</strong>
+                        <span className={`dictionary-source-badge ${item.source}`}>
+                          {item.source === 'approved' ? 'Approved entry' : 'Built-in entry'}
+                        </span>
+                      </div>
+                      {editingDictionaryWord === item.english_word
+                        ? (
+                          <form
+                            className="dictionary-entry-edit"
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              saveDictionaryMeaning(item);
+                            }}
+                          >
+                            <input
+                              required
+                              maxLength={300}
+                              aria-label="English word"
+                              placeholder="English word"
+                              value={dictionaryWordEdit}
+                              onChange={(event) => setDictionaryWordEdit(event.target.value)}
+                            />
+                            <input
+                              required
+                              maxLength={300}
+                              aria-label={`Obolo meaning for ${item.english_word}`}
+                              placeholder="Obolo meaning"
+                              value={dictionaryMeaningEdit}
+                              onChange={(event) => setDictionaryMeaningEdit(event.target.value)}
+                            />
+                            <button className="approve-btn" type="submit" disabled={savingDictionaryWord}>
+                              {savingDictionaryWord
+                                ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Saving...</>
+                                : 'Save entry'}
+                            </button>
+                            <button
+                              className="clear-filters-btn"
+                              type="button"
+                              disabled={savingDictionaryWord}
+                              onClick={() => {
+                                setEditingDictionaryWord(null);
+                                setDictionaryWordEdit('');
+                                setDictionaryMeaningEdit('');
+                              }}
+                            >
+                              Cancel
+                            </button>
+                          </form>
+                        )
+                        : (
+                          <div className="dictionary-entry-value">
+                            <span>{item.obolo_meaning}</span>
+                            <button
+                              className="clear-filters-btn"
+                              type="button"
+                              onClick={() => {
+                                setEditingDictionaryWord(item.english_word);
+                                setDictionaryWordEdit(item.english_word);
+                                setDictionaryMeaningEdit(item.obolo_meaning);
+                              }}
+                            >
+                              <i className="fa-solid fa-pen" aria-hidden="true" /> Edit word & meaning
+                            </button>
+                          </div>
+                        )}
+                    </article>
+                  ))}
+                </div>
+              )
+              : <p>No dictionary entries match your search.</p>}
+          {!dictionaryEntriesLoading && dictionaryPagination.total_pages > 1 && (
+            <div className="contribution-pagination">
+              <span>{dictionaryPagination.total_items} entries</span>
+              <div>
+                <button
+                  type="button"
+                  className="clear-filters-btn"
+                  disabled={dictionaryPage <= 1}
+                  onClick={() => setDictionaryPage((current) => current - 1)}
+                >
+                  Previous
+                </button>
+                <span>Page {dictionaryPagination.page} of {dictionaryPagination.total_pages}</span>
+                <button
+                  type="button"
+                  className="clear-filters-btn"
+                  disabled={dictionaryPage >= dictionaryPagination.total_pages}
+                  onClick={() => setDictionaryPage((current) => current + 1)}
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {isSuperAdmin && accountTab === 'users' && (
         <section className="dashboard-section">
           <h2>Manage administrators</h2>
           <form className="super-admin-create" onSubmit={createAdmin}>

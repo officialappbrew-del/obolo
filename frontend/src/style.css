@@ -802,6 +802,77 @@ textarea:focus {
     opacity: 0.55;
     cursor: wait;
 }
+.unavailable-words-section {
+    padding: 1rem;
+}
+.unavailable-words-heading {
+    align-items: center;
+    margin-bottom: 0.65rem;
+}
+.unavailable-words-heading h2 {
+    margin-bottom: 0.2rem;
+}
+.unavailable-words-heading p {
+    margin: 0;
+    color: #7f8c8d;
+    font-size: 0.88rem;
+}
+.queue-count {
+    flex: 0 0 auto;
+    padding: 0.3rem 0.55rem;
+    border-radius: 999px;
+    color: #42514c;
+    background: #eef2f1;
+    font-size: 0.78rem;
+    font-weight: 600;
+}
+.untranslated-search-list {
+    max-height: 340px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+.untranslated-search-card {
+    display: grid;
+    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.55rem 0.1rem;
+    border-top: 1px solid var(--border-color);
+}
+.untranslated-search-info {
+    min-width: 0;
+}
+.untranslated-search-topline {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+}
+.untranslated-search-topline strong {
+    overflow-wrap: anywhere;
+}
+.untranslated-search-info small {
+    display: block;
+    margin-top: 0.2rem;
+    color: #64727c;
+    font-size: 0.75rem;
+}
+.untranslated-search-action {
+    align-items: flex-end;
+    gap: 0.5rem;
+    margin: 0;
+}
+.untranslated-search-action label {
+    gap: 0.2rem;
+    font-size: 0.75rem;
+}
+.untranslated-search-action input {
+    padding: 0.5rem 0.6rem;
+}
+.untranslated-search-action button {
+    padding: 0.56rem 0.7rem;
+    font-size: 0.82rem;
+}
 .status-badge {
     border-radius: 999px;
     padding: 0.2rem 0.55rem;
@@ -812,6 +883,59 @@ textarea:focus {
 .status-badge.reviewer_approved { background: #d1ecf1; color: #0c5460; }
 .status-badge.approved { background: #d4edda; color: #155724; }
 .status-badge.rejected { background: #f8d7da; color: #721c24; }
+.status-badge.resolved { background: #d4edda; color: #155724; }
+.status-badge.dismissed { background: #e9ecef; color: #495057; }
+.dispute-review-actions {
+    display: grid;
+    gap: 0.55rem;
+    margin-top: 0.85rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--border-color);
+}
+.dispute-review-actions label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    color: #64727c;
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+.dispute-review-actions textarea {
+    width: 100%;
+    min-height: 62px;
+    padding: 0.6rem 0.7rem;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    resize: vertical;
+}
+.dispute-review-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+.dispute-review-buttons button {
+    border: 0;
+    border-radius: 8px;
+    padding: 0.6rem 0.8rem;
+    cursor: pointer;
+    font-weight: 600;
+}
+.dispute-review-buttons button:disabled {
+    opacity: 0.55;
+    cursor: wait;
+}
+.user-dispute-row {
+    padding: 0.7rem 0;
+    border-top: 1px solid var(--border-color);
+}
+.user-dispute-row:first-child {
+    border-top: 0;
+    padding-top: 0;
+}
+.user-dispute-row p {
+    margin-top: 0.35rem;
+    overflow-wrap: anywhere;
+}
 .comment-row {
     background: #f8f5ec;
     border-radius: 8px;
@@ -857,6 +981,43 @@ textarea:focus {
     max-width: 1100px;
     margin: 0 auto;
 }
+.account-tabs {
+    position: sticky;
+    top: 0;
+    z-index: 15;
+    display: flex;
+    gap: 0.4rem;
+    overflow-x: auto;
+    margin-bottom: 0.85rem;
+    padding: 0.45rem;
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    background: var(--card-bg);
+    scrollbar-width: thin;
+}
+.account-tab {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    min-height: 40px;
+    padding: 0.55rem 0.85rem;
+    border: 0;
+    border-radius: 8px;
+    color: #64727c;
+    background: transparent;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.account-tab:hover {
+    background: #f3ede1;
+}
+.account-tab.active {
+    color: white;
+    background: var(--accent-green);
+}
 .dashboard-title,
 .dashboard-section-heading {
     display: flex;
@@ -865,7 +1026,7 @@ textarea:focus {
     gap: 1rem;
 }
 .dashboard-title {
-    margin: 0 0 1.5rem;
+    margin: 0 0 0.75rem;
 }
 .dashboard-title h1 {
     margin-bottom: 0.35rem;
@@ -879,8 +1040,8 @@ textarea:focus {
     border: 1px solid var(--border-color);
     border-radius: 16px;
     box-shadow: 0 5px 15px rgba(0,0,0,0.04);
-    padding: 1.5rem;
-    margin-bottom: 1.25rem;
+    padding: 1.2rem;
+    margin-bottom: 0.85rem;
 }
 .dashboard-section > h2,
 .dashboard-section-heading h2 {
@@ -896,7 +1057,7 @@ textarea:focus {
     flex-direction: column;
     gap: 0.4rem;
     min-width: 0;
-    padding: 1rem;
+    padding: 0.8rem;
     border: 1px solid var(--border-color);
     border-radius: 12px;
     background: white;
@@ -906,7 +1067,7 @@ textarea:focus {
     color: #7f8c8d;
 }
 .dashboard-metric strong {
-    font-size: 1.7rem;
+    font-size: 1.45rem;
     color: var(--text-dark);
 }
 .dashboard-period {
@@ -920,6 +1081,73 @@ textarea:focus {
     border-radius: 8px;
     padding: 0.55rem 0.75rem;
     background: white;
+}
+.dictionary-search-form {
+    display: flex;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+}
+.dictionary-search-form input,
+.dictionary-entry-edit input {
+    min-width: 0;
+    flex: 1;
+    padding: 0.7rem 0.8rem;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: white;
+}
+.dictionary-search-form button,
+.dictionary-entry-edit button {
+    flex-shrink: 0;
+    border: 0;
+    border-radius: 8px;
+    padding: 0.65rem 0.85rem;
+    cursor: pointer;
+}
+.dictionary-entry-row {
+    display: grid;
+    grid-template-columns: minmax(150px, 0.7fr) minmax(0, 1.3fr);
+    gap: 0.75rem;
+    align-items: center;
+    padding: 0.7rem 0;
+    border-bottom: 1px solid var(--border-color);
+}
+.dictionary-entry-row:last-child {
+    border-bottom: 0;
+}
+.dictionary-entry-word,
+.dictionary-entry-value,
+.dictionary-entry-edit {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    min-width: 0;
+}
+.dictionary-entry-word strong,
+.dictionary-entry-value > span {
+    overflow-wrap: anywhere;
+}
+.dictionary-entry-value > span {
+    flex: 1;
+}
+.dictionary-entry-edit {
+    width: 100%;
+}
+.dictionary-entry-edit .approve-btn {
+    color: white;
+    background: var(--accent-green);
+}
+.dictionary-source-badge {
+    flex: 0 0 auto;
+    padding: 0.2rem 0.45rem;
+    border-radius: 999px;
+    background: #eee8dc;
+    color: #71695d;
+    font-size: 0.72rem;
+}
+.dictionary-source-badge.approved {
+    background: #d4edda;
+    color: #155724;
 }
 .dashboard-analytics-grid {
     display: grid;
@@ -939,26 +1167,32 @@ textarea:focus {
     color: var(--accent-orange);
 }
 .analytics-chart {
-    height: 230px;
+    height: 250px;
     display: flex;
     align-items: stretch;
     gap: 0.5rem;
     overflow-x: auto;
-    padding: 0.5rem 0.25rem 0;
+    overflow-y: hidden;
+    padding: 0.5rem 0.25rem 0.25rem;
 }
 .chart-column {
-    flex: 1 0 26px;
+    flex: 0 0 auto;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: flex-end;
     gap: 0.3rem;
-    min-width: 26px;
+    min-width: 0;
 }
+.day-chart .chart-column { flex-basis: 42px; }
+.week-chart .chart-column { flex-basis: 70px; }
+.month-chart .chart-column { flex-basis: 64px; }
+.year-chart .chart-column { flex-basis: 52px; }
 .chart-value {
     min-height: 1rem;
-    color: #7f8c8d;
-    font-size: 0.7rem;
+    color: #344054;
+    font-size: 0.72rem;
+    font-weight: 600;
 }
 .chart-bar {
     width: min(100%, 28px);
@@ -967,11 +1201,14 @@ textarea:focus {
     border-radius: 5px 5px 0 0;
 }
 .chart-column small {
-    color: #7f8c8d;
-    font-size: 0.65rem;
+    padding: 0.22rem 0.28rem;
+    border-radius: 4px;
+    background: #eef2f1;
+    color: #263238;
+    font-size: 0.7rem;
+    font-weight: 600;
+    line-height: 1.2;
     white-space: nowrap;
-    transform: rotate(-35deg);
-    transform-origin: top center;
 }
 .popular-word-list {
     list-style-position: inside;
@@ -1087,6 +1324,14 @@ textarea:focus {
     .dashboard-title,
     .dashboard-section-heading { align-items: flex-start; flex-direction: column; }
     .dashboard-section { padding: 1rem; }
+    .account-tabs { top: 0; gap: 0.25rem; padding: 0.35rem; }
+    .account-tab { min-height: 38px; padding: 0.5rem 0.65rem; font-size: 0.88rem; }
+    .dictionary-entry-row { grid-template-columns: minmax(0, 1fr); gap: 0.55rem; }
+    .dictionary-entry-word { justify-content: space-between; }
+    .dictionary-search-form { flex-wrap: wrap; }
+    .dictionary-search-form input { flex-basis: 100%; }
+    .dictionary-entry-edit { flex-wrap: wrap; }
+    .dictionary-entry-edit input { flex-basis: 100%; }
     .untranslated-search-action { align-items: stretch; flex-direction: column; }
     .contribution-pagination { align-items: flex-start; flex-direction: column; }
     .contribution-pagination > div { flex-wrap: wrap; }

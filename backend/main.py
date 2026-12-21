@@ -2,7 +2,7 @@ from fastapi import FastAPI, HTTPException, Depends, UploadFile, File
 from fastapi.security import OAuth2PasswordRequestForm, HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, Text, UniqueConstraint, inspect, func
+from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, Text, Boolean, UniqueConstraint, inspect, func
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import make_url
@@ -108,6 +108,7 @@ class ApprovedDictionaryEntry(Base):
     english_word = Column(String, primary_key=True)
     obolo_meaning = Column(Text, nullable=False)
     normalized_obolo_meaning = Column(String, index=True, nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
     updated_at = Column(String, default=lambda: datetime.utcnow().isoformat())
 
 class UntranslatedSearch(Base):
@@ -180,6 +181,18 @@ def ensure_schema():
             }
             if "session_id" not in history_columns:
                 connection.exec_driver_sql("ALTER TABLE history ADD COLUMN session_id INTEGER")
+
+        if "approved_dictionary_entries" in tables:
+            approved_entry_columns = {
+                column["name"]
+                for column in inspector.get_columns("approved_dictionary_entries")
+            }
+            if "is_active" not in approved_entry_columns:
+                default_value = "TRUE" if engine.dialect.name == "postgresql" else "1"
+                connection.exec_driver_sql(
+                    "ALTER TABLE approved_dictionary_entries "
+                    f"ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT {default_value}"
+                )
 
 ensure_schema()
 
@@ -265,6 +278,10 @@ class TranslationDisputeCreate(BaseModel):
     reason: str
     session_id: Optional[int] = None
 
+class TranslationDisputeReview(BaseModel):
+    status: str
+    admin_note: Optional[str] = None
+
 class DictionarySubmission(BaseModel):
     english_word: str
     obolo_meaning: str
@@ -276,6 +293,11 @@ class DictionaryMeaningRequest(BaseModel):
 
 class AddUntranslatedSearchInput(BaseModel):
     translation: str
+
+class DictionaryEntryEdit(BaseModel):
+    original_english_word: str
+    english_word: str
+    obolo_meaning: str
 
 class DictionaryDispute(BaseModel):
     english_word: str
@@ -490,6 +512,24 @@ def get_my_dashboard(
             }
             for item in contributions
         ],
+        "translation_disputes": [
+            {
+                "id": item.id,
+                "source_text": item.source_text,
+                "translated_text": item.translated_text,
+                "source_lang": item.source_lang,
+                "target_lang": item.target_lang,
+                "reason": item.reason,
+                "status": item.status,
+                "admin_note": item.admin_note,
+                "created_at": item.created_at,
+            }
+            for item in db.query(TranslationDispute).filter(
+                TranslationDispute.user_id == current_user.id
+            ).order_by(
+                TranslationDispute.created_at.desc()
+            ).limit(50).all()
+        ],
         "pagination": {
             "page": page,
             "page_size": page_size,
@@ -504,8 +544,8 @@ def get_dashboard_analytics(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    if period not in {"day", "week", "month"}:
-        raise HTTPException(status_code=400, detail="Period must be day, week, or month.")
+    if period not in {"day", "week", "month", "year"}:
+        raise HTTPException(status_code=400, detail="Period must be day, week, month, or year.")
 
     now = datetime.utcnow()
     if period == "day":
@@ -518,13 +558,17 @@ def get_dashboard_analytics(
         )
         bucket_count = 12
         start = current_bucket - timedelta(weeks=bucket_count - 1)
-    else:
+    elif period == "month":
         current_bucket = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         bucket_count = 12
         start_month = current_bucket.month - (bucket_count - 1)
         year = current_bucket.year + (start_month - 1) // 12
         month = (start_month - 1) % 12 + 1
         start = current_bucket.replace(year=year, month=month)
+    else:
+        current_bucket = now.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
+        bucket_count = 5
+        start = current_bucket.replace(year=current_bucket.year - bucket_count + 1)
 
     history = db.query(ChatHistory).filter(
         ChatHistory.timestamp >= start.isoformat()
@@ -539,12 +583,15 @@ def get_dashboard_analytics(
             bucket = start + timedelta(weeks=offset)
             iso_year, iso_week, _ = bucket.isocalendar()
             label = f"{iso_year}-W{iso_week:02d}"
-        else:
+        elif period == "month":
             month_index = start.month - 1 + offset
             year = start.year + month_index // 12
             month = month_index % 12 + 1
             bucket = start.replace(year=year, month=month)
             label = bucket.strftime("%b %Y")
+        else:
+            bucket = start.replace(year=start.year + offset)
+            label = bucket.strftime("%Y")
         buckets[bucket] = {"label": label, "translations": 0}
 
     popular_words = Counter()
@@ -562,8 +609,10 @@ def get_dashboard_analytics(
             bucket = (timestamp - timedelta(days=timestamp.weekday())).replace(
                 hour=0, minute=0, second=0, microsecond=0
             )
-        else:
+        elif period == "month":
             bucket = timestamp.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        else:
+            bucket = timestamp.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
 
         if bucket in buckets:
             buckets[bucket]["translations"] += 1
@@ -710,15 +759,19 @@ async def translate(
         approved_entry = db.query(ApprovedDictionaryEntry).filter(
             ApprovedDictionaryEntry.english_word == text_lower
         ).first()
+        if approved_entry and not approved_entry.is_active:
+            dictionary_translation = None
         translation = (
             approved_entry.obolo_meaning
-            if approved_entry
+            if approved_entry and approved_entry.is_active
             else dictionary_translation or "We don't have this translation yet, but we've added it to our review list."
         )
-        translation_found = bool(approved_entry or dictionary_translation)
+        translation_found = bool(
+            (approved_entry and approved_entry.is_active) or dictionary_translation
+        )
         if dictionary_translation:
             logger.info("Dictionary hit: %s", text_lower)
-        elif approved_entry:
+        elif approved_entry and approved_entry.is_active:
             logger.info("Approved dictionary hit: %s", text_lower)
         else:
             logger.info("Dictionary miss: %s", req.text)
@@ -731,8 +784,21 @@ async def translate(
         }
         text_lower = normalize_dictionary_key(req.text)
         dictionary_translation = reverse_dict.get(text_lower)
+        if dictionary_translation:
+            word_override = db.query(ApprovedDictionaryEntry).filter(
+                ApprovedDictionaryEntry.english_word == dictionary_translation
+            ).first()
+            if (
+                word_override
+                and (
+                    not word_override.is_active
+                    or word_override.normalized_obolo_meaning != text_lower
+                )
+            ):
+                dictionary_translation = None
         approved_entry = db.query(ApprovedDictionaryEntry).filter(
-            ApprovedDictionaryEntry.normalized_obolo_meaning == text_lower
+            ApprovedDictionaryEntry.normalized_obolo_meaning == text_lower,
+            ApprovedDictionaryEntry.is_active.is_(True),
         ).order_by(ApprovedDictionaryEntry.english_word.asc()).first()
         translation = (
             approved_entry.english_word
@@ -830,7 +896,7 @@ def list_translation_disputes(
     disputes = db.query(TranslationDispute, User.username).join(
         User, User.id == TranslationDispute.user_id
     ).order_by(
-        TranslationDispute.status.asc(),
+        TranslationDispute.status != "pending",
         TranslationDispute.created_at.desc(),
     ).limit(100).all()
     return [
@@ -848,6 +914,46 @@ def list_translation_disputes(
         }
         for dispute, username in disputes
     ]
+
+@app.patch("/api/admin/translation-disputes/{dispute_id}")
+def review_translation_dispute(
+    dispute_id: int,
+    review: TranslationDisputeReview,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    if review.status not in {"pending", "resolved", "dismissed"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Status must be pending, resolved, or dismissed.",
+        )
+    admin_note = review.admin_note.strip() if review.admin_note else ""
+    if review.status != "pending" and not admin_note:
+        raise HTTPException(
+            status_code=400,
+            detail="Add a note before resolving or dismissing this report.",
+        )
+    if len(admin_note) > 2000:
+        raise HTTPException(
+            status_code=400,
+            detail="The resolution note must be 2,000 characters or fewer.",
+        )
+
+    dispute = db.query(TranslationDispute).filter(
+        TranslationDispute.id == dispute_id
+    ).first()
+    if not dispute:
+        raise HTTPException(status_code=404, detail="Translation dispute not found.")
+
+    dispute.status = review.status
+    dispute.admin_note = admin_note or None
+    db.commit()
+    return {
+        "id": dispute.id,
+        "status": dispute.status,
+        "admin_note": dispute.admin_note,
+        "message": f"Translation report {dispute.status}.",
+    }
 
 # --- COMMUNITY DICTIONARY CONTRIBUTIONS ---
 @app.post("/api/dictionary/suggestions")
@@ -1019,6 +1125,7 @@ def review_dictionary_suggestion(
         if approved_entry:
             approved_entry.obolo_meaning = corrected_meaning
             approved_entry.normalized_obolo_meaning = normalize_dictionary_key(corrected_meaning)
+            approved_entry.is_active = True
             approved_entry.updated_at = datetime.utcnow().isoformat()
         else:
             db.add(ApprovedDictionaryEntry(
@@ -1033,6 +1140,140 @@ def review_dictionary_suggestion(
     suggestion.reviewed_at = datetime.utcnow().isoformat()
     db.commit()
     return {"message": f"Submission {status}.", "status": status}
+
+@app.get("/api/admin/dictionary/entries")
+def list_dictionary_entries(
+    search: str = "",
+    page: int = 1,
+    page_size: int = 15,
+    db: Session = Depends(get_db),
+    super_admin: User = Depends(require_super_admin),
+):
+    if page < 1:
+        raise HTTPException(status_code=400, detail="Page must be at least 1.")
+    if page_size < 1 or page_size > 50:
+        raise HTTPException(status_code=400, detail="Page size must be between 1 and 50.")
+    search = search.strip().casefold()
+    if len(search) > 100:
+        raise HTTPException(status_code=400, detail="Search must be 100 characters or fewer.")
+
+    load_dictionary()
+    entries = {
+        word: {
+            "english_word": word,
+            "obolo_meaning": meaning,
+            "source": "dictionary",
+        }
+        for word, meaning in dictionary.items()
+    }
+    for entry in db.query(ApprovedDictionaryEntry).order_by(
+        ApprovedDictionaryEntry.english_word.asc()
+    ).all():
+        if not entry.is_active:
+            entries.pop(entry.english_word, None)
+            continue
+        entries[entry.english_word] = {
+            "english_word": entry.english_word,
+            "obolo_meaning": entry.obolo_meaning,
+            "source": "approved",
+        }
+
+    matching_entries = [
+        entry
+        for entry in entries.values()
+        if not search
+        or search in entry["english_word"].casefold()
+        or search in entry["obolo_meaning"].casefold()
+    ]
+    matching_entries.sort(key=lambda entry: entry["english_word"])
+    total_items = len(matching_entries)
+    start = (page - 1) * page_size
+    return {
+        "entries": matching_entries[start:start + page_size],
+        "pagination": {
+            "page": page,
+            "page_size": page_size,
+            "total_items": total_items,
+            "total_pages": (total_items + page_size - 1) // page_size,
+        },
+    }
+
+@app.put("/api/admin/dictionary/entries")
+def edit_dictionary_entry(
+    input: DictionaryEntryEdit,
+    db: Session = Depends(get_db),
+    super_admin: User = Depends(require_super_admin),
+):
+    original_english_word = normalize_dictionary_key(input.original_english_word)
+    english_word = normalize_dictionary_key(input.english_word)
+    obolo_meaning = input.obolo_meaning.strip()
+    if not original_english_word or not english_word or not obolo_meaning:
+        raise HTTPException(status_code=400, detail="English word and Obolo meaning are required.")
+    if (
+        len(original_english_word) > 300
+        or len(english_word) > 300
+        or len(obolo_meaning) > 300
+    ):
+        raise HTTPException(status_code=400, detail="Word and meaning must be 300 characters or fewer.")
+
+    load_dictionary()
+    now = datetime.utcnow().isoformat()
+    original_entry = db.query(ApprovedDictionaryEntry).filter(
+        ApprovedDictionaryEntry.english_word == original_english_word
+    ).first()
+    original_meaning = (
+        original_entry.obolo_meaning
+        if original_entry and original_entry.is_active
+        else dictionary.get(original_english_word)
+    )
+    if not original_meaning:
+        raise HTTPException(status_code=404, detail="Dictionary entry not found.")
+
+    if original_english_word != english_word:
+        if original_entry:
+            original_entry.is_active = False
+            original_entry.updated_at = now
+        else:
+            db.add(ApprovedDictionaryEntry(
+                english_word=original_english_word,
+                obolo_meaning=original_meaning,
+                normalized_obolo_meaning=normalize_dictionary_key(original_meaning),
+                is_active=False,
+                updated_at=now,
+            ))
+
+    entry = db.query(ApprovedDictionaryEntry).filter(
+        ApprovedDictionaryEntry.english_word == english_word
+    ).first()
+    if entry:
+        entry.obolo_meaning = obolo_meaning
+        entry.normalized_obolo_meaning = normalize_dictionary_key(obolo_meaning)
+        entry.is_active = True
+        entry.updated_at = now
+    else:
+        db.add(ApprovedDictionaryEntry(
+            english_word=english_word,
+            obolo_meaning=obolo_meaning,
+            normalized_obolo_meaning=normalize_dictionary_key(obolo_meaning),
+            is_active=True,
+            updated_at=now,
+        ))
+    db.query(DictionarySuggestion).filter(
+        DictionarySuggestion.english_word == original_english_word,
+        DictionarySuggestion.status == "approved",
+    ).update(
+        {
+            DictionarySuggestion.english_word: english_word,
+            DictionarySuggestion.obolo_meaning: obolo_meaning,
+        },
+        synchronize_session=False,
+    )
+    db.commit()
+    return {
+        "english_word": english_word,
+        "obolo_meaning": obolo_meaning,
+        "message": "Dictionary entry updated.",
+    }
 
 @app.get("/api/admin/untranslated-searches")
 def list_untranslated_searches(

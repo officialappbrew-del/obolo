@@ -425,7 +425,9 @@ function App() {
                   <form onSubmit={translate}>
                     <div className="controls">
                       <select className="lang-select" aria-label="Source language" value={sourceLang} onChange={(event) => {
-                        setSourceLang(event.target.value);
+                        const language = event.target.value;
+                        setSourceLang(language);
+                        setTargetLang(language === 'en' ? 'obolo' : 'en');
                         setTranslatedText('');
                         setTranslationResult(null);
                       }}>
@@ -436,7 +438,9 @@ function App() {
                         <i className="fa-solid fa-arrow-right-arrow-left" />
                       </button>
                       <select className="lang-select" aria-label="Target language" value={targetLang} onChange={(event) => {
-                        setTargetLang(event.target.value);
+                        const language = event.target.value;
+                        setTargetLang(language);
+                        setSourceLang(language === 'en' ? 'obolo' : 'en');
                         setTranslatedText('');
                         setTranslationResult(null);
                       }}>

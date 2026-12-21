@@ -102,7 +102,8 @@ Never commit `.env` files or put database credentials in frontend environment va
 - The backend exposes REST endpoints under `/api/` and an API status response at `/`.
 - Signed-in users can open `/account` to request meanings for missing words, manage contributions, and see their own counts. Their contribution list supports status/type filters, search, and pagination. Admins also get day/week/month translation charts and popular words; anonymous translations are not included because they are not saved to history.
 - Signed-in users can report an inaccurate translation with a reason from the result view. Admins can review these reports on the account page.
-- Super-admin-approved words are stored in the indexed `approved_dictionary_entries` database table. Translation checks the bundled dictionary first and then checks approved database entries, so additions persist across backend restarts and deployments.
+- Super-admin-approved words and dictionary corrections are stored in `approved_dictionary_entries`. Translation checks active approved entries before the bundled dictionary, so corrections persist across backend restarts and deployments. Super admins can search and paginate the dictionary from the Account page, and can correct both a word's spelling and its meaning.
+- The Account page uses separate Overview, Contributions, Review queue, Dictionary, and Users & roles sections, with admin-only sections shown to the appropriate roles.
 - Unavailable searches are atomically grouped by language and phrase in `untranslated_searches`, including searches made while signed out. Admins can add a translation from the account page; reviewer admins submit it to the super admin for final approval.
 - Exact English/Obolo word and phrase matches are read from `backend/obolo_dictionary.json`.
 - The Render service installs the API dependencies only. Optional local model dependencies can be installed with `pip install -r backend/requirements-ai.txt`.
