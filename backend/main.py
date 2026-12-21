@@ -224,6 +224,10 @@ class DictionarySubmission(BaseModel):
     obolo_meaning: str
     reason: Optional[str] = None
 
+class DictionaryMeaningRequest(BaseModel):
+    english_word: str
+    reason: Optional[str] = None
+
 class DictionaryDispute(BaseModel):
     english_word: str
     suggested_meaning: str
@@ -322,15 +326,51 @@ def health_check():
 def get_my_dashboard(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    page: int = 1,
+    page_size: int = 10,
+    status: str = "all",
+    kind: str = "all",
+    search: str = "",
 ):
-    contributions = db.query(DictionarySuggestion).filter(
+    if page < 1:
+        raise HTTPException(status_code=400, detail="Page must be at least 1.")
+    if page_size < 1 or page_size > 50:
+        raise HTTPException(status_code=400, detail="Page size must be between 1 and 50.")
+    if status not in {"all", "pending", "reviewer_approved", "approved", "rejected"}:
+        raise HTTPException(status_code=400, detail="Unsupported contribution status.")
+    if kind not in {"all", "addition", "dispute", "meaning_request"}:
+        raise HTTPException(status_code=400, detail="Unsupported contribution type.")
+    search = search.strip()
+    if len(search) > 100:
+        raise HTTPException(status_code=400, detail="Search must be 100 characters or fewer.")
+
+    all_contributions = db.query(DictionarySuggestion).filter(
         DictionarySuggestion.submitted_by == current_user.id
     ).order_by(DictionarySuggestion.id.desc()).all()
-    status_counts = Counter(item.status for item in contributions)
-    type_counts = Counter(item.suggestion_type for item in contributions)
+    status_counts = Counter(item.status for item in all_contributions)
+    type_counts = Counter(item.suggestion_type for item in all_contributions)
     comment_count = db.query(func.count(SuggestionComment.id)).filter(
         SuggestionComment.user_id == current_user.id
     ).scalar() or 0
+    contribution_query = db.query(DictionarySuggestion).filter(
+        DictionarySuggestion.submitted_by == current_user.id
+    )
+    if status != "all":
+        contribution_query = contribution_query.filter(DictionarySuggestion.status == status)
+    if kind != "all":
+        contribution_query = contribution_query.filter(DictionarySuggestion.suggestion_type == kind)
+    if search:
+        search_pattern = f"%{search}%"
+        contribution_query = contribution_query.filter(
+            DictionarySuggestion.english_word.ilike(search_pattern)
+            | DictionarySuggestion.obolo_meaning.ilike(search_pattern)
+        )
+
+    total_items = contribution_query.count()
+    total_pages = (total_items + page_size - 1) // page_size
+    contributions = contribution_query.order_by(
+        DictionarySuggestion.id.desc()
+    ).offset((page - 1) * page_size).limit(page_size).all()
 
     return {
         "username": current_user.username,
@@ -338,9 +378,10 @@ def get_my_dashboard(
             ChatHistory.user_id == current_user.id
         ).scalar() or 0,
         "contribution_counts": {
-            "total": len(contributions),
+            "total": len(all_contributions),
             "additions": type_counts.get("addition", 0),
             "disputes": type_counts.get("dispute", 0),
+            "meaning_requests": type_counts.get("meaning_request", 0),
             "pending": status_counts.get("pending", 0),
             "reviewer_approved": status_counts.get("reviewer_approved", 0),
             "approved": status_counts.get("approved", 0),
@@ -360,6 +401,12 @@ def get_my_dashboard(
             }
             for item in contributions
         ],
+        "pagination": {
+            "page": page,
+            "page_size": page_size,
+            "total_items": total_items,
+            "total_pages": total_pages,
+        },
     }
 
 @app.get("/api/dashboard/analytics")
@@ -646,6 +693,40 @@ def submit_dictionary_word(
     db.commit()
     db.refresh(suggestion)
     return {"id": suggestion.id, "status": suggestion.status, "message": "Word submitted for review."}
+
+@app.post("/api/dictionary/requests")
+def request_dictionary_meaning(
+    request: DictionaryMeaningRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    english_word = normalize_dictionary_key(request.english_word)
+    if not english_word:
+        raise HTTPException(status_code=400, detail="Enter the English word or phrase you are looking for.")
+
+    load_dictionary()
+    if english_word in dictionary:
+        raise HTTPException(
+            status_code=409,
+            detail="This word is already in the dictionary. Use the dispute form to suggest a correction.",
+        )
+
+    suggestion = DictionarySuggestion(
+        submitted_by=current_user.id,
+        suggestion_type="meaning_request",
+        english_word=english_word,
+        obolo_meaning="",
+        reason=request.reason.strip() if request.reason else None,
+        status="pending",
+    )
+    db.add(suggestion)
+    db.commit()
+    db.refresh(suggestion)
+    return {
+        "id": suggestion.id,
+        "status": suggestion.status,
+        "message": "Meaning request submitted for review.",
+    }
 
 @app.get("/api/dictionary/suggestions")
 def list_dictionary_suggestions(

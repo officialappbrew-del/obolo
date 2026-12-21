@@ -7,6 +7,7 @@ const emptyStats = {
     total: 0,
     additions: 0,
     disputes: 0,
+    meaning_requests: 0,
     pending: 0,
     reviewer_approved: 0,
     approved: 0,
@@ -14,6 +15,7 @@ const emptyStats = {
     comments: 0,
   },
   contributions: [],
+  pagination: { page: 1, page_size: 10, total_items: 0, total_pages: 0 },
 };
 
 function MetricCard({ label, value, detail }) {
@@ -39,8 +41,14 @@ function Dashboard({ token, account, onNotice }) {
   const [usersLoading, setUsersLoading] = useState(false);
   const [submittingKind, setSubmittingKind] = useState(null);
   const [reviewingAction, setReviewingAction] = useState(null);
+  const [contributionPage, setContributionPage] = useState(1);
+  const [contributionStatus, setContributionStatus] = useState('all');
+  const [contributionType, setContributionType] = useState('all');
+  const [contributionSearch, setContributionSearch] = useState('');
+  const [contributionSearchInput, setContributionSearchInput] = useState('');
   const [submissionForm, setSubmissionForm] = useState({ word: '', meaning: '', reason: '' });
   const [disputeForm, setDisputeForm] = useState({ word: '', meaning: '', reason: '' });
+  const [meaningRequestForm, setMeaningRequestForm] = useState({ word: '', reason: '' });
   const [adminForm, setAdminForm] = useState({ username: '', password: '' });
   const [reviewValues, setReviewValues] = useState({});
   const [commentValues, setCommentValues] = useState({});
@@ -48,8 +56,15 @@ function Dashboard({ token, account, onNotice }) {
   useEffect(() => {
     let active = true;
     setLoading(true);
+    const query = new URLSearchParams({
+      page: String(contributionPage),
+      page_size: '10',
+      status: contributionStatus,
+      kind: contributionType,
+      search: contributionSearch,
+    });
     Promise.all([
-      apiRequest('/api/dashboard/me', { token }),
+      apiRequest(`/api/dashboard/me?${query}`, { token }),
       apiRequest('/api/dictionary/suggestions', { token }),
     ])
       .then(([ownStats, allSuggestions]) => {
@@ -67,7 +82,7 @@ function Dashboard({ token, account, onNotice }) {
     return () => {
       active = false;
     };
-  }, [token, onNotice]);
+  }, [token, onNotice, contributionPage, contributionStatus, contributionType, contributionSearch]);
 
   useEffect(() => {
     if (!isAdmin) {
@@ -122,12 +137,43 @@ function Dashboard({ token, account, onNotice }) {
   }
 
   async function refreshPersonal() {
+    const query = new URLSearchParams({
+      page: String(contributionPage),
+      page_size: '10',
+      status: contributionStatus,
+      kind: contributionType,
+      search: contributionSearch,
+    });
     const [ownStats, allSuggestions] = await Promise.all([
-      apiRequest('/api/dashboard/me', { token }),
+      apiRequest(`/api/dashboard/me?${query}`, { token }),
       apiRequest('/api/dictionary/suggestions', { token }),
     ]);
     setPersonal(ownStats);
     setSuggestions(allSuggestions);
+  }
+
+  async function submitMeaningRequest(event) {
+    event.preventDefault();
+    if (submittingKind) return;
+    setSubmittingKind('meaning_request');
+    try {
+      await apiRequest('/api/dictionary/requests', {
+        token,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          english_word: meaningRequestForm.word,
+          reason: meaningRequestForm.reason,
+        }),
+      });
+      setMeaningRequestForm({ word: '', reason: '' });
+      await refreshPersonal();
+      onNotice('Meaning request submitted. You can track its status below.', 'success');
+    } catch (error) {
+      onNotice(error.message, 'error');
+    } finally {
+      setSubmittingKind(null);
+    }
   }
 
   async function submitWord(event, isDispute) {
@@ -262,7 +308,7 @@ function Dashboard({ token, account, onNotice }) {
       <section className="dashboard-section">
         <h2>Your contribution summary</h2>
         <div className="dashboard-metrics">
-          <MetricCard label="Word contributions" value={counts.total} detail={`${counts.additions} additions · ${counts.disputes} disputes`} />
+          <MetricCard label="Word contributions" value={counts.total} detail={`${counts.additions} additions · ${counts.disputes} disputes · ${counts.meaning_requests} meaning requests`} />
           <MetricCard label="Approved" value={counts.approved} detail={`${counts.pending} awaiting review`} />
           <MetricCard label="Community comments" value={counts.comments} />
           <MetricCard label="Your translations" value={personal.translation_count} />
@@ -355,26 +401,129 @@ function Dashboard({ token, account, onNotice }) {
                 : 'Submit dispute'}
             </button>
           </form>
+          <form className="community-panel meaning-request-panel" onSubmit={submitMeaningRequest}>
+            <h3>Request a meaning</h3>
+            <p>If a word is missing from the dictionary, request that the community add its meaning.</p>
+            <input required value={meaningRequestForm.word} onChange={(event) => setFormValue(setMeaningRequestForm, 'word', event.target.value)} placeholder="English word or phrase" />
+            <textarea value={meaningRequestForm.reason} onChange={(event) => setFormValue(setMeaningRequestForm, 'reason', event.target.value)} placeholder="Context or notes (optional)" />
+            <button className="action-btn" type="submit" disabled={Boolean(submittingKind)}>
+                {submittingKind === 'meaning_request'
+                  ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Submitting request...</>
+                  : 'Request meaning'}
+            </button>
+          </form>
         </div>
       </section>
 
       <section className="dashboard-section">
         <h2>Your word contributions</h2>
+        <form
+          className="contribution-filters"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setContributionPage(1);
+            setContributionSearch(contributionSearchInput.trim());
+          }}
+        >
+          <label>
+            <span>Status</span>
+            <select
+                value={contributionStatus}
+                onChange={(event) => {
+                  setContributionPage(1);
+                  setContributionStatus(event.target.value);
+                }}
+            >
+                <option value="all">All statuses</option>
+                <option value="pending">Pending</option>
+                <option value="reviewer_approved">Reviewer approved</option>
+                <option value="approved">Approved</option>
+                <option value="rejected">Rejected</option>
+            </select>
+          </label>
+          <label>
+            <span>Type</span>
+            <select
+                value={contributionType}
+                onChange={(event) => {
+                  setContributionPage(1);
+                  setContributionType(event.target.value);
+                }}
+            >
+                <option value="all">All types</option>
+                <option value="addition">Word additions</option>
+                <option value="dispute">Disputes</option>
+                <option value="meaning_request">Meaning requests</option>
+            </select>
+          </label>
+          <label className="contribution-search">
+            <span>Search</span>
+            <input
+                value={contributionSearchInput}
+                onChange={(event) => setContributionSearchInput(event.target.value)}
+                placeholder="Word or meaning"
+            />
+          </label>
+          <button className="action-btn" type="submit">Search</button>
+          {(contributionStatus !== 'all' || contributionType !== 'all' || contributionSearch || contributionSearchInput) && (
+            <button
+                className="clear-filters-btn"
+                type="button"
+                onClick={() => {
+                  setContributionPage(1);
+                  setContributionStatus('all');
+                  setContributionType('all');
+                  setContributionSearch('');
+                  setContributionSearchInput('');
+                }}
+            >
+                Clear filters
+            </button>
+          )}
+        </form>
         {loading
           ? <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading your contributions...</p>
           : personal.contributions.length
             ? personal.contributions.map((item) => (
               <article className="suggestion-card" key={item.id}>
                 <div className="suggestion-meta">
-                  <span>{item.suggestion_type} · {item.created_at ? new Date(item.created_at).toLocaleDateString() : ''}</span>
+                    <span>{item.suggestion_type.replace('_', ' ')} · {item.created_at ? new Date(item.created_at).toLocaleDateString() : ''}</span>
                   <span className={`status-badge ${item.status}`}>{item.status.replace('_', ' ')}</span>
                 </div>
-                <strong>{item.english_word}</strong> → {item.obolo_meaning}
+                  <strong>{item.english_word}</strong> → {item.obolo_meaning || (item.suggestion_type === 'meaning_request' ? 'Meaning requested' : '')}
                 {item.reason && <p>{item.reason}</p>}
                 {item.admin_note && <p><strong>Admin note:</strong> {item.admin_note}</p>}
               </article>
             ))
-            : <p>You have not submitted any words or disputes yet.</p>}
+            : <p>{contributionSearch || contributionStatus !== 'all' || contributionType !== 'all'
+                ? 'No contributions match these filters.'
+                : 'You have not submitted any words, disputes, or meaning requests yet.'}</p>}
+        {!loading && personal.pagination.total_pages > 1 && (
+          <div className="contribution-pagination">
+            <span>
+                Showing {(personal.pagination.page - 1) * personal.pagination.page_size + 1}–{Math.min(personal.pagination.page * personal.pagination.page_size, personal.pagination.total_items)} of {personal.pagination.total_items}
+            </span>
+            <div>
+                <button
+                  type="button"
+                  className="clear-filters-btn"
+                  disabled={contributionPage <= 1}
+                  onClick={() => setContributionPage((current) => current - 1)}
+                >
+                  Previous
+                </button>
+                <span>Page {personal.pagination.page} of {personal.pagination.total_pages}</span>
+                <button
+                  type="button"
+                  className="clear-filters-btn"
+                  disabled={contributionPage >= personal.pagination.total_pages}
+                  onClick={() => setContributionPage((current) => current + 1)}
+                >
+                  Next
+                </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {isAdmin && (
@@ -391,7 +540,7 @@ function Dashboard({ token, account, onNotice }) {
                       <span>{item.submitted_by} · {item.suggestion_type}</span>
                       <span className={`status-badge ${item.status}`}>{item.status.replace('_', ' ')}</span>
                     </div>
-                    <strong>{item.english_word}</strong> → {item.obolo_meaning}
+                    <strong>{item.english_word}</strong> → {item.obolo_meaning || (item.suggestion_type === 'meaning_request' ? 'Meaning requested' : '')}
                     {item.reason && <p>{item.reason}</p>}
                     {(item.comments || []).map((comment) => (
                       <div className="comment-row" key={comment.id}>

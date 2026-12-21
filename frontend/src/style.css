@@ -602,6 +602,68 @@ textarea:focus {
     width: auto;
     margin-top: 0.25rem;
 }
+.meaning-request-panel {
+    grid-column: 1 / -1;
+}
+.meaning-request-panel p {
+    color: #7f8c8d;
+    margin-bottom: 0.75rem;
+}
+.contribution-filters {
+    display: flex;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+}
+.contribution-filters label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    color: #7f8c8d;
+    font-size: 0.85rem;
+}
+.contribution-filters select,
+.contribution-filters input {
+    min-width: 150px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 0.65rem 0.75rem;
+    color: var(--text-dark);
+    background: white;
+}
+.contribution-filters .contribution-search input {
+    min-width: 200px;
+}
+.contribution-filters .action-btn {
+    width: auto;
+    margin: 0;
+}
+.clear-filters-btn {
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 0.65rem 0.85rem;
+    color: var(--text-dark);
+    background: white;
+    cursor: pointer;
+}
+.clear-filters-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+.contribution-pagination,
+.contribution-pagination > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+}
+.contribution-pagination {
+    border-top: 1px solid var(--border-color);
+    padding-top: 0.75rem;
+    color: #7f8c8d;
+    font-size: 0.9rem;
+}
 .suggestion-card {
     border-top: 1px solid var(--border-color);
     padding: 1rem 0;
@@ -837,6 +899,8 @@ textarea:focus {
     .dashboard-title,
     .dashboard-section-heading { align-items: flex-start; flex-direction: column; }
     .dashboard-section { padding: 1rem; }
+    .contribution-pagination { align-items: flex-start; flex-direction: column; }
+    .contribution-pagination > div { flex-wrap: wrap; }
     .hero-text h1 { font-size: 2rem; }
     header { padding: 1rem; }
 }
