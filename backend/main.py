@@ -713,7 +713,7 @@ async def translate(
         translation = (
             approved_entry.obolo_meaning
             if approved_entry
-            else dictionary_translation or "This phrase is not in the simple dictionary yet."
+            else dictionary_translation or "We don't have this translation yet, but we've added it to our review list."
         )
         translation_found = bool(approved_entry or dictionary_translation)
         if dictionary_translation:
@@ -737,7 +737,7 @@ async def translate(
         translation = (
             approved_entry.english_word
             if approved_entry
-            else dictionary_translation or "This phrase is not in the simple dictionary yet."
+            else dictionary_translation or "We don't have this translation yet, but we've added it to our review list."
         )
         translation_found = bool(approved_entry or dictionary_translation)
 
