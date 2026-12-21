@@ -35,9 +35,11 @@ function Dashboard({ token, account, onNotice }) {
   const [personal, setPersonal] = useState(emptyStats);
   const [analytics, setAnalytics] = useState(null);
   const [suggestions, setSuggestions] = useState([]);
+  const [translationDisputes, setTranslationDisputes] = useState([]);
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [translationDisputesLoading, setTranslationDisputesLoading] = useState(false);
   const [usersLoading, setUsersLoading] = useState(false);
   const [submittingKind, setSubmittingKind] = useState(null);
   const [reviewingAction, setReviewingAction] = useState(null);
@@ -107,6 +109,30 @@ function Dashboard({ token, account, onNotice }) {
       active = false;
     };
   }, [token, isAdmin, period, onNotice]);
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setTranslationDisputes([]);
+      return undefined;
+    }
+
+    let active = true;
+    setTranslationDisputesLoading(true);
+    apiRequest('/api/admin/translation-disputes', { token })
+      .then((data) => {
+        if (active) setTranslationDisputes(data);
+      })
+      .catch((error) => {
+        if (active) onNotice(error.message, 'error');
+      })
+      .finally(() => {
+        if (active) setTranslationDisputesLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [token, isAdmin, onNotice]);
 
   useEffect(() => {
     if (!isSuperAdmin) {
@@ -293,14 +319,14 @@ function Dashboard({ token, account, onNotice }) {
   const counts = personal.contribution_counts;
 
   if (!account) {
-    return <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading your dashboard...</p>;
+    return <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading your account...</p>;
   }
 
   return (
     <div className="dashboard">
       <div className="dashboard-title">
         <div>
-          <h1>Dashboard</h1>
+          <h1>Account</h1>
           <p>Welcome, {account.username}. Review your contributions and activity.</p>
         </div>
       </div>
@@ -610,6 +636,29 @@ function Dashboard({ token, account, onNotice }) {
                 );
               })
               : <p>No submissions are waiting for review.</p>}
+        </section>
+      )}
+
+      {isAdmin && (
+        <section className="dashboard-section">
+          <h2>Translation result disputes</h2>
+          <p>Reports submitted by users about translations that may be inaccurate.</p>
+          {translationDisputesLoading
+            ? <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading translation disputes...</p>
+            : translationDisputes.length
+              ? translationDisputes.map((item) => (
+                <article className="suggestion-card" key={item.id}>
+                  <div className="suggestion-meta">
+                    <span>{item.username} · {item.created_at ? new Date(item.created_at).toLocaleDateString() : ''}</span>
+                    <span className={`status-badge ${item.status}`}>{item.status.replace('_', ' ')}</span>
+                  </div>
+                  <p><strong>Original ({item.source_lang}):</strong> {item.source_text}</p>
+                  <p><strong>Translation ({item.target_lang}):</strong> {item.translated_text}</p>
+                  <p><strong>Reason:</strong> {item.reason}</p>
+                  {item.admin_note && <p><strong>Admin note:</strong> {item.admin_note}</p>}
+                </article>
+              ))
+              : <p>No translation disputes have been submitted.</p>}
         </section>
       )}
 

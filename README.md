@@ -100,7 +100,9 @@ Never commit `.env` files or put database credentials in frontend environment va
 ## API and translation notes
 
 - The backend exposes REST endpoints under `/api/` and an API status response at `/`.
-- Signed-in users can open `/dashboard` to request meanings for missing words, manage contributions, and see their own counts. Their contribution list supports status/type filters, search, and pagination. Admins also get day/week/month translation charts and popular words; anonymous translations are not included because they are not saved to history.
+- Signed-in users can open `/account` to request meanings for missing words, manage contributions, and see their own counts. Their contribution list supports status/type filters, search, and pagination. Admins also get day/week/month translation charts and popular words; anonymous translations are not included because they are not saved to history.
+- Signed-in users can report an inaccurate translation with a reason from the result view. Admins can review these reports on the account page.
+- Super-admin-approved words are stored in the indexed `approved_dictionary_entries` database table. Translation checks the bundled dictionary first and then checks approved database entries, so additions persist across backend restarts and deployments.
 - Exact English/Obolo word and phrase matches are read from `backend/obolo_dictionary.json`.
 - The Render service installs the API dependencies only. Optional local model dependencies can be installed with `pip install -r backend/requirements-ai.txt`.
 - Voice and video endpoints currently accept uploads but do not process media.

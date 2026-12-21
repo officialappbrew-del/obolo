@@ -5,7 +5,7 @@ import Dashboard from './Dashboard.jsx';
 function App() {
   const [token, setToken] = useState(() => localStorage.getItem('obolo_token'));
   const [account, setAccount] = useState(null);
-  const [page, setPage] = useState(() => window.location.pathname === '/dashboard' ? 'dashboard' : 'translator');
+  const [page, setPage] = useState(() => ['/account', '/dashboard'].includes(window.location.pathname) ? 'dashboard' : 'translator');
   const [loginOpen, setLoginOpen] = useState(false);
   const [registerMode, setRegisterMode] = useState(false);
   const [authError, setAuthError] = useState('');
@@ -20,6 +20,10 @@ function App() {
   const [targetLang, setTargetLang] = useState('obolo');
   const [sourceText, setSourceText] = useState('');
   const [translatedText, setTranslatedText] = useState('');
+  const [translationResult, setTranslationResult] = useState(null);
+  const [disputeOpen, setDisputeOpen] = useState(false);
+  const [disputeReason, setDisputeReason] = useState('');
+  const [disputeSubmitting, setDisputeSubmitting] = useState(false);
   const [translationError, setTranslationError] = useState('');
   const [sessions, setSessions] = useState([]);
   const [activeSessionId, setActiveSessionId] = useState(null);
@@ -82,7 +86,7 @@ function App() {
       setSessions([]);
       setMessages([]);
       setActiveSessionId(null);
-      if (window.location.pathname === '/dashboard') {
+      if (['/account', '/dashboard'].includes(window.location.pathname)) {
         window.history.replaceState({}, '', '/');
         setPage('translator');
       }
@@ -110,7 +114,7 @@ function App() {
 
   useEffect(() => {
     function syncPageFromUrl() {
-      setPage(window.location.pathname === '/dashboard' ? 'dashboard' : 'translator');
+      setPage(['/account', '/dashboard'].includes(window.location.pathname) ? 'dashboard' : 'translator');
     }
     window.addEventListener('popstate', syncPageFromUrl);
     return () => window.removeEventListener('popstate', syncPageFromUrl);
@@ -164,7 +168,7 @@ function App() {
   }
 
   function navigateTo(targetPage) {
-    const path = targetPage === 'dashboard' ? '/dashboard' : '/';
+    const path = targetPage === 'dashboard' ? '/account' : '/';
     if (window.location.pathname !== path) {
       window.history.pushState({}, '', path);
     }
@@ -204,10 +208,45 @@ function App() {
           }),
         });
         setTranslatedText(result.translation);
+        setTranslationResult({
+          sourceText,
+          translatedText: result.translation,
+          sourceLang,
+          targetLang,
+          sessionId: result.session_id || sessionId,
+        });
         if (result.session_id && token) await openSession(result.session_id);
       });
     } catch (error) {
       setTranslationError(error.message);
+    }
+  }
+
+  async function submitTranslationDispute(event) {
+    event.preventDefault();
+    if (!token || !translationResult || disputeSubmitting) return;
+    setDisputeSubmitting(true);
+    try {
+      await apiRequest('/api/translation-disputes', {
+        token,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source_text: translationResult.sourceText,
+          translated_text: translationResult.translatedText,
+          source_lang: translationResult.sourceLang,
+          target_lang: translationResult.targetLang,
+          session_id: translationResult.sessionId,
+          reason: disputeReason,
+        }),
+      });
+      setDisputeOpen(false);
+      setDisputeReason('');
+      showNotice('Your report has been sent to an admin for review.', 'success');
+    } catch (error) {
+      showNotice(error.message, 'error');
+    } finally {
+      setDisputeSubmitting(false);
     }
   }
 
@@ -216,6 +255,7 @@ function App() {
     setTargetLang(sourceLang);
     setSourceText(translatedText);
     setTranslatedText(sourceText);
+    setTranslationResult(null);
   }
 
   async function createSession() {
@@ -231,6 +271,7 @@ function App() {
       setMessages([]);
       setSourceText('');
       setTranslatedText('');
+      setTranslationResult(null);
       setTranslationError('');
       await loadSessions();
     } catch (error) {
@@ -293,7 +334,7 @@ function App() {
               type="button"
               onClick={() => navigateTo('dashboard')}
             >
-              <i className="fa-solid fa-chart-line" /> Dashboard
+              <i className="fa-solid fa-user" /> Account
             </button>
           )}
           {token
@@ -302,7 +343,7 @@ function App() {
         </div>
       </header>
 
-      <div className="app-container">
+      <div className={`app-container ${page === 'dashboard' ? '' : 'translator-app-container'}`}>
         {page === 'dashboard' && token ? (
           <main className="dashboard-page">
             <Dashboard token={token} account={account} onNotice={showNotice} />
@@ -310,36 +351,15 @@ function App() {
         ) : (
           <>
             {token && (
-              <>
-                <button
-                  className="history-toggle"
-                  type="button"
-                  aria-controls="sidebar"
-                  aria-expanded={!historyCollapsed}
-                  onClick={() => {
-                    setHistoryCollapsed(false);
-                    localStorage.setItem('obolo_history_collapsed', 'false');
-                  }}
-                >
-                  <i className="fa-solid fa-clock-rotate-left" /> <span>History</span>
-                </button>
-                <aside className={`sidebar ${historyCollapsed ? 'collapsed' : ''}`} id="sidebar" aria-label="Chat history">
-                  <div className="sidebar-header">
-                    <h3><i className="fa-solid fa-clock-rotate-left" /> <span>History</span></h3>
-                    <button
-                      className="sidebar-toggle"
-                      type="button"
-                      aria-label={historyCollapsed ? 'Show chat history' : 'Hide chat history'}
-                      title={historyCollapsed ? 'Show chat history' : 'Hide chat history'}
-                      onClick={() => {
-                        const collapsed = !historyCollapsed;
-                        setHistoryCollapsed(collapsed);
-                        localStorage.setItem('obolo_history_collapsed', String(collapsed));
-                      }}
-                    >
-                      <i className="fa-solid fa-chevron-left" />
-                    </button>
-                  </div>
+              <aside
+                className={`sidebar ${historyCollapsed ? 'collapsed' : ''}`}
+                id="sidebar"
+                aria-label="Chat history"
+                aria-hidden={historyCollapsed}
+              >
+                <div className="sidebar-header">
+                  <h3><i className="fa-solid fa-clock-rotate-left" /> <span>History</span></h3>
+                </div>
                   <button className="new-session-btn" type="button" onClick={createSession}>
                     <i className="fa-solid fa-plus" /> New chat
                   </button>
@@ -349,7 +369,11 @@ function App() {
                         className={`session-item ${activeSessionId === session.id ? 'active' : ''}`}
                         key={session.id}
                         type="button"
-                        onClick={() => openSession(session.id)}
+                        onClick={() => {
+                          setTranslationResult(null);
+                          setTranslatedText('');
+                          openSession(session.id);
+                        }}
                       >
                         <span>{session.title}</span><i className="fa-solid fa-chevron-right" />
                       </button>
@@ -368,40 +392,65 @@ function App() {
                       ))
                       : <p className="session-empty">Select a chat or start a new one.</p>}
                   </div>
-                </aside>
-              </>
+              </aside>
             )}
 
-            <main>
+            <main className="translator-main">
               <div className="hero-text">
                 <h1>Translate Between <br /><span className="highlight">Obolo &amp; English</span></h1>
                 <p>Experience seamless, culturally accurate translations in seconds.</p>
               </div>
 
-              <div className="tabs">
-                <button className={`tab-btn ${activeTab === 'text-tab' ? 'active' : ''}`} type="button" onClick={() => setActiveTab('text-tab')}>
-                  <i className="fa-solid fa-keyboard" /> Text
-                </button>
-                <button className={`tab-btn ${activeTab === 'voice-tab' ? 'active' : ''}`} type="button" onClick={() => setActiveTab('voice-tab')}>
-                  <i className="fa-solid fa-microphone" /> Voice <i className="fa-solid fa-lock tab-lock" />
-                </button>
-                <button className={`tab-btn ${activeTab === 'video-tab' ? 'active' : ''}`} type="button" onClick={() => setActiveTab('video-tab')}>
-                  <i className="fa-solid fa-video" /> Video <i className="fa-solid fa-lock tab-lock" />
-                </button>
+              <div className="translator-toolbar">
+                {token && (
+                  <button
+                    className="history-toggle"
+                    type="button"
+                    aria-controls="sidebar"
+                    aria-expanded={!historyCollapsed}
+                    onClick={() => {
+                      const collapsed = !historyCollapsed;
+                      setHistoryCollapsed(collapsed);
+                      localStorage.setItem('obolo_history_collapsed', String(collapsed));
+                    }}
+                  >
+                    <i className="fa-solid fa-clock-rotate-left" />
+                    <span>{historyCollapsed ? 'Show History' : 'Hide History'}</span>
+                  </button>
+                )}
+                <div className="tabs">
+                  <button className={`tab-btn ${activeTab === 'text-tab' ? 'active' : ''}`} type="button" onClick={() => setActiveTab('text-tab')}>
+                    <i className="fa-solid fa-keyboard" /> Text
+                  </button>
+                  <button className={`tab-btn ${activeTab === 'voice-tab' ? 'active' : ''}`} type="button" onClick={() => setActiveTab('voice-tab')}>
+                    <i className="fa-solid fa-microphone" /> Voice <i className="fa-solid fa-lock tab-lock" />
+                  </button>
+                  <button className={`tab-btn ${activeTab === 'video-tab' ? 'active' : ''}`} type="button" onClick={() => setActiveTab('video-tab')}>
+                    <i className="fa-solid fa-video" /> Video <i className="fa-solid fa-lock tab-lock" />
+                  </button>
+                </div>
               </div>
 
               <div className="translation-card">
                 <section id="text-tab" className={`tab-content ${activeTab === 'text-tab' ? 'active' : ''}`}>
                   <form onSubmit={translate}>
                     <div className="controls">
-                      <select className="lang-select" aria-label="Source language" value={sourceLang} onChange={(event) => setSourceLang(event.target.value)}>
+                      <select className="lang-select" aria-label="Source language" value={sourceLang} onChange={(event) => {
+                        setSourceLang(event.target.value);
+                        setTranslatedText('');
+                        setTranslationResult(null);
+                      }}>
                         <option value="en">English</option>
                         <option value="obolo">Obolo</option>
                       </select>
                       <button className="swap-btn" type="button" aria-label="Swap languages" onClick={swapLanguages}>
                         <i className="fa-solid fa-arrow-right-arrow-left" />
                       </button>
-                      <select className="lang-select" aria-label="Target language" value={targetLang} onChange={(event) => setTargetLang(event.target.value)}>
+                      <select className="lang-select" aria-label="Target language" value={targetLang} onChange={(event) => {
+                        setTargetLang(event.target.value);
+                        setTranslatedText('');
+                        setTranslationResult(null);
+                      }}>
                         <option value="obolo">Obolo</option>
                         <option value="en">English</option>
                       </select>
@@ -412,7 +461,11 @@ function App() {
                         <textarea
                           id="source-text"
                           value={sourceText}
-                          onChange={(event) => setSourceText(event.target.value)}
+                          onChange={(event) => {
+                            setSourceText(event.target.value);
+                            setTranslatedText('');
+                            setTranslationResult(null);
+                          }}
                           placeholder="Type something to translate..."
                           maxLength={300}
                         />
@@ -426,6 +479,18 @@ function App() {
                     <button className="action-btn" type="submit">
                       Translate Now <i className="fa-solid fa-bolt" />
                     </button>
+                    {translationResult && (
+                      <div className="result-dispute-action">
+                        <button
+                          className="link-button"
+                          type="button"
+                          onClick={() => token ? setDisputeOpen(true) : setLoginOpen(true)}
+                        >
+                          <i className="fa-regular fa-flag" />
+                          {token ? 'Dispute this result' : 'Sign in to dispute this result'}
+                        </button>
+                      </div>
+                    )}
                     {translationError && <p className="error-message" role="alert">{translationError}</p>}
                   </form>
                 </section>
@@ -514,6 +579,51 @@ function App() {
             </button>
           </p>
           {authError && <p className="error-message" role="alert">{authError}</p>}
+        </div>
+      </div>
+
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="translation-dispute-title"
+        hidden={!disputeOpen}
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !disputeSubmitting) setDisputeOpen(false);
+        }}
+      >
+        <div className="modal-content translation-dispute-modal">
+          <button
+            className="close-btn"
+            type="button"
+            aria-label="Close dispute dialog"
+            disabled={disputeSubmitting}
+            onClick={() => setDisputeOpen(false)}
+          >×</button>
+          <h2 id="translation-dispute-title">Dispute this translation</h2>
+          {translationResult && (
+            <div className="disputed-result">
+              <p><strong>Original:</strong> {translationResult.sourceText}</p>
+              <p><strong>Result:</strong> {translationResult.translatedText}</p>
+            </div>
+          )}
+          <form onSubmit={submitTranslationDispute}>
+            <label htmlFor="translation-dispute-reason">What seems incorrect?</label>
+            <textarea
+              id="translation-dispute-reason"
+              required
+              maxLength={2000}
+              value={disputeReason}
+              onChange={(event) => setDisputeReason(event.target.value)}
+              placeholder="Explain why this translation may be inaccurate..."
+              disabled={disputeSubmitting}
+            />
+            <button className="action-btn" type="submit" disabled={disputeSubmitting || !translationResult}>
+              {disputeSubmitting
+                ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Sending dispute...</>
+                : 'Send to admin'}
+            </button>
+          </form>
         </div>
       </div>
 

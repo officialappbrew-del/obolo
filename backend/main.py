@@ -101,6 +101,13 @@ class DictionarySuggestion(Base):
     created_at = Column(String, default=lambda: datetime.utcnow().isoformat())
     reviewed_at = Column(String)
 
+class ApprovedDictionaryEntry(Base):
+    __tablename__ = "approved_dictionary_entries"
+    english_word = Column(String, primary_key=True)
+    obolo_meaning = Column(Text, nullable=False)
+    normalized_obolo_meaning = Column(String, index=True, nullable=False)
+    updated_at = Column(String, default=lambda: datetime.utcnow().isoformat())
+
 class SuggestionComment(Base):
     __tablename__ = "suggestion_comments"
     id = Column(Integer, primary_key=True, index=True)
@@ -116,6 +123,20 @@ class DictionaryIssue(Base):
     english_word = Column(String)
     current_meaning = Column(String)
     suggested_meaning = Column(String)
+    reason = Column(Text)
+    status = Column(String, default="pending")
+    admin_note = Column(Text)
+    created_at = Column(String, default=lambda: datetime.utcnow().isoformat())
+
+class TranslationDispute(Base):
+    __tablename__ = "translation_disputes"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    session_id = Column(Integer, ForeignKey("chat_sessions.id"), nullable=True)
+    source_text = Column(Text)
+    translated_text = Column(Text)
+    source_lang = Column(String)
+    target_lang = Column(String)
     reason = Column(Text)
     status = Column(String, default="pending")
     admin_note = Column(Text)
@@ -217,6 +238,14 @@ class TranslateRequest(BaseModel):
     text: str
     source_lang: str
     target_lang: str
+    session_id: Optional[int] = None
+
+class TranslationDisputeCreate(BaseModel):
+    source_text: str
+    translated_text: str
+    source_lang: str
+    target_lang: str
+    reason: str
     session_id: Optional[int] = None
 
 class DictionarySubmission(BaseModel):
@@ -616,25 +645,38 @@ async def translate(
     # English to Obolo
     if req.source_lang == "en" and req.target_lang == "obolo":
         text_lower = normalize_dictionary_key(req.text)
-        
-        # 1. DICTIONARY LOOKUP FIRST (Instant & Accurate)
-        if text_lower in dictionary:
-            translation = dictionary[text_lower]
-            logger.info(f"Dictionary hit: {text_lower} -> {translation}")
-            
-        # 2. AI FALLBACK (For sentences)
+        dictionary_translation = dictionary.get(text_lower)
+        approved_entry = db.query(ApprovedDictionaryEntry).filter(
+            ApprovedDictionaryEntry.english_word == text_lower
+        ).first()
+        translation = (
+            approved_entry.obolo_meaning
+            if approved_entry
+            else dictionary_translation or "This phrase is not in the simple dictionary yet."
+        )
+        if dictionary_translation:
+            logger.info("Dictionary hit: %s", text_lower)
+        elif approved_entry:
+            logger.info("Approved dictionary hit: %s", text_lower)
         else:
-            translation = "This phrase is not in the simple dictionary yet."
             logger.info("Dictionary miss: %s", req.text)
 
     # Obolo to English
     elif req.source_lang == "obolo" and req.target_lang == "en":
-        reverse_dict = {v.lower(): k for k, v in dictionary.items()}
-        text_lower = req.text.strip().lower()
-        if text_lower in reverse_dict:
-            translation = reverse_dict[text_lower]
-        else:
-            translation = "This phrase is not in the simple dictionary yet."
+        reverse_dict = {
+            normalize_dictionary_key(value): key
+            for key, value in dictionary.items()
+        }
+        text_lower = normalize_dictionary_key(req.text)
+        dictionary_translation = reverse_dict.get(text_lower)
+        approved_entry = db.query(ApprovedDictionaryEntry).filter(
+            ApprovedDictionaryEntry.normalized_obolo_meaning == text_lower
+        ).order_by(ApprovedDictionaryEntry.english_word.asc()).first()
+        translation = (
+            approved_entry.english_word
+            if approved_entry
+            else dictionary_translation or "This phrase is not in the simple dictionary yet."
+        )
 
     else:
         raise HTTPException(status_code=400, detail="Unsupported language pair.")
@@ -668,6 +710,75 @@ async def translate(
         db.commit()
 
     return {"translation": translation, "session_id": session.id if current_user else None}
+
+@app.post("/api/translation-disputes")
+def submit_translation_dispute(
+    request: TranslationDisputeCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    source_text = request.source_text.strip()
+    translated_text = request.translated_text.strip()
+    reason = request.reason.strip()
+    if not source_text or not translated_text or not reason:
+        raise HTTPException(
+            status_code=400,
+            detail="The original text, translation result, and reason are required.",
+        )
+    if len(reason) > 2000:
+        raise HTTPException(status_code=400, detail="The reason must be 2,000 characters or fewer.")
+    if (request.source_lang, request.target_lang) not in {("en", "obolo"), ("obolo", "en")}:
+        raise HTTPException(status_code=400, detail="Unsupported language pair.")
+
+    if request.session_id is not None:
+        session = db.query(ChatSession).filter(
+            ChatSession.id == request.session_id,
+            ChatSession.user_id == current_user.id,
+        ).first()
+        if not session:
+            raise HTTPException(status_code=404, detail="Chat session not found.")
+
+    dispute = TranslationDispute(
+        user_id=current_user.id,
+        session_id=request.session_id,
+        source_text=source_text,
+        translated_text=translated_text,
+        source_lang=request.source_lang,
+        target_lang=request.target_lang,
+        reason=reason,
+        status="pending",
+    )
+    db.add(dispute)
+    db.commit()
+    db.refresh(dispute)
+    return {"id": dispute.id, "status": dispute.status, "message": "Translation dispute sent to an admin."}
+
+@app.get("/api/admin/translation-disputes")
+def list_translation_disputes(
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    disputes = db.query(TranslationDispute, User.username).join(
+        User, User.id == TranslationDispute.user_id
+    ).order_by(
+        TranslationDispute.status.asc(),
+        TranslationDispute.created_at.desc(),
+    ).limit(100).all()
+    return [
+        {
+            "id": dispute.id,
+            "username": username,
+            "source_text": dispute.source_text,
+            "translated_text": dispute.translated_text,
+            "source_lang": dispute.source_lang,
+            "target_lang": dispute.target_lang,
+            "reason": dispute.reason,
+            "status": dispute.status,
+            "admin_note": dispute.admin_note,
+            "created_at": dispute.created_at,
+        }
+        for dispute, username in disputes
+    ]
 
 # --- COMMUNITY DICTIONARY CONTRIBUTIONS ---
 @app.post("/api/dictionary/suggestions")
@@ -809,30 +920,6 @@ def dispute_dictionary_word(
     db.refresh(suggestion)
     return {"id": suggestion.id, "status": suggestion.status, "message": "Dispute submitted for review."}
 
-def update_dictionary_file(english_word: str, obolo_meaning: str):
-    dictionary_path = BACKEND_DIR / "obolo_dictionary.json"
-    raw_dictionary = {}
-    if dictionary_path.exists():
-        with open(dictionary_path, "r", encoding="utf-8") as file:
-            raw_dictionary = json.load(file)
-    normalized_entries = {
-        normalize_dictionary_key(key): value
-        for key, value in raw_dictionary.items()
-    }
-    normalized_entries[normalize_dictionary_key(english_word)] = obolo_meaning
-
-    preserved_entries = {}
-    for key, value in raw_dictionary.items():
-        normalized_key = normalize_dictionary_key(key)
-        preserved_entries[key] = normalized_entries.pop(normalized_key, value)
-    preserved_entries.update(normalized_entries)
-
-    temporary_path = dictionary_path.with_suffix(".json.tmp")
-    with open(temporary_path, "w", encoding="utf-8") as file:
-        json.dump(preserved_entries, file, ensure_ascii=False, indent=2)
-    temporary_path.replace(dictionary_path)
-    load_dictionary()
-
 @app.post("/api/admin/dictionary/suggestions/{suggestion_id}/review")
 def review_dictionary_suggestion(
     suggestion_id: int,
@@ -856,7 +943,21 @@ def review_dictionary_suggestion(
         corrected_meaning = review.corrected_meaning.strip() if review.corrected_meaning else suggestion.obolo_meaning.strip()
         if not corrected_meaning:
             raise HTTPException(status_code=400, detail="A corrected Obolo meaning is required.")
-        update_dictionary_file(suggestion.english_word, corrected_meaning)
+        english_word = normalize_dictionary_key(suggestion.english_word)
+        approved_entry = db.query(ApprovedDictionaryEntry).filter(
+            ApprovedDictionaryEntry.english_word == english_word
+        ).first()
+        if approved_entry:
+            approved_entry.obolo_meaning = corrected_meaning
+            approved_entry.normalized_obolo_meaning = normalize_dictionary_key(corrected_meaning)
+            approved_entry.updated_at = datetime.utcnow().isoformat()
+        else:
+            db.add(ApprovedDictionaryEntry(
+                english_word=english_word,
+                obolo_meaning=corrected_meaning,
+                normalized_obolo_meaning=normalize_dictionary_key(corrected_meaning),
+                updated_at=datetime.utcnow().isoformat(),
+            ))
 
     suggestion.status = status
     suggestion.admin_note = review.admin_note.strip() if review.admin_note else None
