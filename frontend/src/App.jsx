@@ -314,20 +314,11 @@ function App() {
   return (
     <>
       <header>
-        <div className="logo">
+        <button className="logo home-logo" type="button" aria-label="Go to translator home" onClick={() => navigateTo('translator')}>
           <img src="/static/logo.png" alt="Obolo Logo" className="logo-img" />
           Obolo Translate
-        </div>
+        </button>
         <div id="auth-section">
-          {token && (
-            <button
-              className={`sign-in-btn header-nav-btn ${page === 'translator' ? 'active' : ''}`}
-              type="button"
-              onClick={() => navigateTo('translator')}
-            >
-              <i className="fa-solid fa-language" /> Translate
-            </button>
-          )}
           {token && (
             <button
               className={`sign-in-btn header-nav-btn ${page === 'dashboard' ? 'active' : ''}`}
@@ -355,10 +346,24 @@ function App() {
                 className={`sidebar ${historyCollapsed ? 'collapsed' : ''}`}
                 id="sidebar"
                 aria-label="Chat history"
-                aria-hidden={historyCollapsed}
               >
                 <div className="sidebar-header">
                   <h3><i className="fa-solid fa-clock-rotate-left" /> <span>History</span></h3>
+                  <button
+                    className="sidebar-toggle"
+                    type="button"
+                    aria-controls="sidebar"
+                    aria-expanded={!historyCollapsed}
+                    aria-label={historyCollapsed ? 'Expand chat history' : 'Collapse chat history'}
+                    title={historyCollapsed ? 'Expand chat history' : 'Collapse chat history'}
+                    onClick={() => {
+                      const collapsed = !historyCollapsed;
+                      setHistoryCollapsed(collapsed);
+                      localStorage.setItem('obolo_history_collapsed', String(collapsed));
+                    }}
+                  >
+                    <i className={`fa-solid ${historyCollapsed ? 'fa-chevron-right' : 'fa-chevron-left'}`} aria-hidden="true" />
+                  </button>
                 </div>
                   <button className="new-session-btn" type="button" onClick={createSession}>
                     <i className="fa-solid fa-plus" /> New chat
@@ -402,22 +407,6 @@ function App() {
               </div>
 
               <div className="translator-toolbar">
-                {token && (
-                  <button
-                    className="history-toggle"
-                    type="button"
-                    aria-controls="sidebar"
-                    aria-expanded={!historyCollapsed}
-                    onClick={() => {
-                      const collapsed = !historyCollapsed;
-                      setHistoryCollapsed(collapsed);
-                      localStorage.setItem('obolo_history_collapsed', String(collapsed));
-                    }}
-                  >
-                    <i className="fa-solid fa-clock-rotate-left" />
-                    <span>{historyCollapsed ? 'Show History' : 'Hide History'}</span>
-                  </button>
-                )}
                 <div className="tabs">
                   <button className={`tab-btn ${activeTab === 'text-tab' ? 'active' : ''}`} type="button" onClick={() => setActiveTab('text-tab')}>
                     <i className="fa-solid fa-keyboard" /> Text
