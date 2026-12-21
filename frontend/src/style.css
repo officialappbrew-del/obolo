@@ -1006,21 +1006,58 @@ textarea:focus {
 
 /* Mobile Responsiveness */
 @media (max-width: 768px) {
+    header {
+        flex-wrap: wrap;
+        gap: 0.75rem;
+        padding: 0.85rem 1rem;
+    }
+    .home-logo {
+        font-size: 1.2rem;
+    }
+    .logo-img {
+        height: 28px;
+        margin-right: 0;
+    }
+    #auth-section {
+        gap: 0.4rem;
+        margin-left: auto;
+    }
+    #auth-section .sign-in-btn {
+        min-height: 38px;
+        padding: 0.45rem 0.75rem;
+        font-size: 0.85rem;
+        white-space: nowrap;
+    }
     .app-container {
-        flex-direction: row;
-        position: relative;
+        flex-direction: column;
     }
     .sidebar {
-        position: absolute;
-        top: 0;
-        left: 1rem;
-        z-index: 20;
-        width: min(300px, calc(100vw - 2rem));
-        height: calc(100vh - 180px);
-        flex: none;
+        position: relative;
+        top: auto;
+        left: auto;
+        z-index: auto;
+        width: 100%;
+        height: min(220px, 35vh);
+        flex: 0 0 auto;
+        padding: 1rem;
+        margin-bottom: 0.75rem;
+    }
+    .sidebar.collapsed {
+        width: 100%;
+        height: auto;
+        min-height: 52px;
+        flex-basis: auto;
+        padding: 0.65rem 1rem;
+    }
+    .sidebar.collapsed .sidebar-header {
+        justify-content: space-between;
+    }
+    .sidebar.collapsed .sidebar-header h3 {
+        display: block;
     }
     .translator-main {
         width: 100%;
+        flex: 0 0 auto;
     }
     .translator-toolbar {
         gap: 0.25rem;
@@ -1054,5 +1091,34 @@ textarea:focus {
     .contribution-pagination { align-items: flex-start; flex-direction: column; }
     .contribution-pagination > div { flex-wrap: wrap; }
     .hero-text h1 { font-size: 2rem; }
-    header { padding: 1rem; }
+}
+
+@media (max-width: 420px) {
+    header {
+        gap: 0.5rem;
+        padding: 0.65rem 0.75rem;
+    }
+    .home-logo {
+        gap: 0.35rem;
+        font-size: 1rem;
+    }
+    .logo-img {
+        height: 25px;
+    }
+    #auth-section .sign-in-btn {
+        padding: 0.45rem 0.55rem;
+        font-size: 0.78rem;
+    }
+    .app-container {
+        padding-right: 0.5rem;
+        padding-left: 0.5rem;
+    }
+    .sidebar {
+        width: 100%;
+        padding: 0.85rem;
+    }
+    .sidebar.collapsed {
+        width: 100%;
+        padding: 0.65rem 0.85rem;
+    }
 }
