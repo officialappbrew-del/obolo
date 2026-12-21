@@ -35,10 +35,14 @@ function Dashboard({ token, account, onNotice }) {
   const [personal, setPersonal] = useState(emptyStats);
   const [analytics, setAnalytics] = useState(null);
   const [suggestions, setSuggestions] = useState([]);
+  const [untranslatedSearches, setUntranslatedSearches] = useState([]);
+  const [untranslatedSearchTranslations, setUntranslatedSearchTranslations] = useState({});
   const [translationDisputes, setTranslationDisputes] = useState([]);
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [untranslatedSearchesLoading, setUntranslatedSearchesLoading] = useState(false);
+  const [addingTranslationFor, setAddingTranslationFor] = useState(null);
   const [translationDisputesLoading, setTranslationDisputesLoading] = useState(false);
   const [usersLoading, setUsersLoading] = useState(false);
   const [submittingKind, setSubmittingKind] = useState(null);
@@ -109,6 +113,30 @@ function Dashboard({ token, account, onNotice }) {
       active = false;
     };
   }, [token, isAdmin, period, onNotice]);
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setUntranslatedSearches([]);
+      return undefined;
+    }
+
+    let active = true;
+    setUntranslatedSearchesLoading(true);
+    apiRequest('/api/admin/untranslated-searches', { token })
+      .then((data) => {
+        if (active) setUntranslatedSearches(data);
+      })
+      .catch((error) => {
+        if (active) onNotice(error.message, 'error');
+      })
+      .finally(() => {
+        if (active) setUntranslatedSearchesLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [token, isAdmin, onNotice]);
 
   useEffect(() => {
     if (!isAdmin) {
@@ -272,6 +300,32 @@ function Dashboard({ token, account, onNotice }) {
       onNotice('Comment added.', 'success');
     } catch (error) {
       onNotice(error.message, 'error');
+    }
+  }
+
+  async function addTranslationForSearch(item) {
+    if (addingTranslationFor) return;
+    const translation = (untranslatedSearchTranslations[item.id] || '').trim();
+    if (!translation) {
+      onNotice('Enter the translation before adding this word.', 'error');
+      return;
+    }
+
+    setAddingTranslationFor(item.id);
+    try {
+      const result = await apiRequest(`/api/admin/untranslated-searches/${item.id}/add`, {
+        token,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ translation }),
+      });
+      setUntranslatedSearches(await apiRequest('/api/admin/untranslated-searches', { token }));
+      setUntranslatedSearchTranslations((current) => ({ ...current, [item.id]: '' }));
+      onNotice(result.message, 'success');
+    } catch (error) {
+      onNotice(error.message, 'error');
+    } finally {
+      setAddingTranslationFor(null);
     }
   }
 
@@ -659,6 +713,54 @@ function Dashboard({ token, account, onNotice }) {
                 </article>
               ))
               : <p>No translation disputes have been submitted.</p>}
+        </section>
+      )}
+
+      {isAdmin && (
+        <section className="dashboard-section">
+          <h2>Words users couldn't find</h2>
+          <p>Unavailable searches are grouped by language and frequency so common missing words are easy to prioritize.</p>
+          {untranslatedSearchesLoading
+            ? <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading unavailable searches...</p>
+            : untranslatedSearches.length
+              ? untranslatedSearches.map((item) => (
+                <article className="suggestion-card" key={item.id}>
+                  <div className="suggestion-meta">
+                    <span>{item.source_lang.toUpperCase()} → {item.target_lang.toUpperCase()} · {item.search_count} searches · last searched {new Date(item.last_searched_at).toLocaleDateString()}</span>
+                    <span className={`status-badge ${item.status}`}>{item.status === 'reviewer_approved' ? 'awaiting final approval' : item.status.replace('_', ' ')}</span>
+                  </div>
+                  <strong>{item.searched_text}</strong>
+                  {item.status === 'pending' && (
+                    <form
+                      className="untranslated-search-action"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        addTranslationForSearch(item);
+                      }}
+                    >
+                      <label>
+                        Translation in {item.target_lang === 'en' ? 'English' : 'Obolo'}
+                        <input
+                          required
+                          maxLength={300}
+                          value={untranslatedSearchTranslations[item.id] || ''}
+                          onChange={(event) => setUntranslatedSearchTranslations((current) => ({
+                            ...current,
+                            [item.id]: event.target.value,
+                          }))}
+                          placeholder="Enter the translation"
+                        />
+                      </label>
+                      <button className="approve-btn" type="submit" disabled={Boolean(addingTranslationFor)}>
+                        {addingTranslationFor === item.id
+                          ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Adding...</>
+                          : isSuperAdmin ? 'Add to dictionary' : 'Send for final approval'}
+                      </button>
+                    </form>
+                  )}
+                </article>
+              ))
+              : <p>No unavailable word searches have been recorded.</p>}
         </section>
       )}
 

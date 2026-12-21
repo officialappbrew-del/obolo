@@ -2,7 +2,9 @@ from fastapi import FastAPI, HTTPException, Depends, UploadFile, File
 from fastapi.security import OAuth2PasswordRequestForm, HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, Text, inspect, func
+from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, Text, UniqueConstraint, inspect, func
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from passlib.context import CryptContext
@@ -107,6 +109,21 @@ class ApprovedDictionaryEntry(Base):
     obolo_meaning = Column(Text, nullable=False)
     normalized_obolo_meaning = Column(String, index=True, nullable=False)
     updated_at = Column(String, default=lambda: datetime.utcnow().isoformat())
+
+class UntranslatedSearch(Base):
+    __tablename__ = "untranslated_searches"
+    __table_args__ = (
+        UniqueConstraint("source_lang", "normalized_text", name="uq_untranslated_search_language_text"),
+    )
+    id = Column(Integer, primary_key=True, index=True)
+    source_lang = Column(String, nullable=False)
+    target_lang = Column(String, nullable=False)
+    normalized_text = Column(String, nullable=False)
+    searched_text = Column(String, nullable=False)
+    search_count = Column(Integer, default=1, nullable=False, index=True)
+    status = Column(String, default="pending", nullable=False, index=True)
+    first_searched_at = Column(String, default=lambda: datetime.utcnow().isoformat())
+    last_searched_at = Column(String, default=lambda: datetime.utcnow().isoformat(), index=True)
 
 class SuggestionComment(Base):
     __tablename__ = "suggestion_comments"
@@ -257,6 +274,9 @@ class DictionaryMeaningRequest(BaseModel):
     english_word: str
     reason: Optional[str] = None
 
+class AddUntranslatedSearchInput(BaseModel):
+    translation: str
+
 class DictionaryDispute(BaseModel):
     english_word: str
     suggested_meaning: str
@@ -290,6 +310,46 @@ model_lock = Lock()
 
 def normalize_dictionary_key(text):
     return re.sub(r"\s+", " ", text.strip().lower())
+
+def record_untranslated_search(
+    db: Session,
+    source_lang: str,
+    target_lang: str,
+    searched_text: str,
+):
+    normalized_text = normalize_dictionary_key(searched_text)
+    now = datetime.utcnow().isoformat()
+    values = {
+        "source_lang": source_lang,
+        "target_lang": target_lang,
+        "normalized_text": normalized_text,
+        "searched_text": searched_text.strip(),
+        "search_count": 1,
+        "status": "pending",
+        "first_searched_at": now,
+        "last_searched_at": now,
+    }
+    update_values = {
+        "target_lang": target_lang,
+        "searched_text": searched_text.strip(),
+        "search_count": UntranslatedSearch.search_count + 1,
+        "last_searched_at": now,
+    }
+    if engine.dialect.name == "postgresql":
+        statement = postgresql_insert(UntranslatedSearch).values(**values).on_conflict_do_update(
+            index_elements=["source_lang", "normalized_text"],
+            set_=update_values,
+        )
+    elif engine.dialect.name == "sqlite":
+        statement = sqlite_insert(UntranslatedSearch).values(**values).on_conflict_do_update(
+            index_elements=["source_lang", "normalized_text"],
+            set_=update_values,
+        )
+    else:
+        raise RuntimeError(f"Untranslated search tracking does not support {engine.dialect.name}.")
+
+    db.execute(statement)
+    db.commit()
 
 def load_dictionary():
     global dictionary
@@ -641,6 +701,7 @@ async def translate(
 
     load_dictionary()
     translation = ""
+    translation_found = False
     
     # English to Obolo
     if req.source_lang == "en" and req.target_lang == "obolo":
@@ -654,6 +715,7 @@ async def translate(
             if approved_entry
             else dictionary_translation or "This phrase is not in the simple dictionary yet."
         )
+        translation_found = bool(approved_entry or dictionary_translation)
         if dictionary_translation:
             logger.info("Dictionary hit: %s", text_lower)
         elif approved_entry:
@@ -677,9 +739,16 @@ async def translate(
             if approved_entry
             else dictionary_translation or "This phrase is not in the simple dictionary yet."
         )
+        translation_found = bool(approved_entry or dictionary_translation)
 
     else:
         raise HTTPException(status_code=400, detail="Unsupported language pair.")
+
+    if not translation_found:
+        if len(req.text) <= 300:
+            record_untranslated_search(db, req.source_lang, req.target_lang, req.text)
+        else:
+            logger.warning("Skipped recording an untranslated search longer than 300 characters.")
 
     # Save to history ONLY if user is logged in
     if current_user:
@@ -964,6 +1033,100 @@ def review_dictionary_suggestion(
     suggestion.reviewed_at = datetime.utcnow().isoformat()
     db.commit()
     return {"message": f"Submission {status}.", "status": status}
+
+@app.get("/api/admin/untranslated-searches")
+def list_untranslated_searches(
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    searches = db.query(UntranslatedSearch).filter(
+        UntranslatedSearch.status != "approved"
+    ).order_by(
+        UntranslatedSearch.status.asc(),
+        UntranslatedSearch.search_count.desc(),
+        UntranslatedSearch.last_searched_at.desc(),
+    ).limit(100).all()
+    return [
+        {
+            "id": item.id,
+            "source_lang": item.source_lang,
+            "target_lang": item.target_lang,
+            "searched_text": item.searched_text,
+            "search_count": item.search_count,
+            "status": item.status,
+            "first_searched_at": item.first_searched_at,
+            "last_searched_at": item.last_searched_at,
+        }
+        for item in searches
+    ]
+
+@app.post("/api/admin/untranslated-searches/{search_id}/add")
+def add_translation_for_untranslated_search(
+    search_id: int,
+    input: AddUntranslatedSearchInput,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    search = db.query(UntranslatedSearch).filter(UntranslatedSearch.id == search_id).first()
+    if not search:
+        raise HTTPException(status_code=404, detail="Unavailable search not found.")
+    if search.status != "pending":
+        raise HTTPException(status_code=409, detail="This unavailable search has already been submitted for review.")
+
+    translation = input.translation.strip()
+    if not translation:
+        raise HTTPException(status_code=400, detail="Enter the translation before adding this word.")
+    if len(translation) > 300:
+        raise HTTPException(status_code=400, detail="The translation must be 300 characters or fewer.")
+
+    if search.source_lang == "en":
+        english_word = normalize_dictionary_key(search.searched_text)
+        obolo_meaning = translation
+    else:
+        english_word = normalize_dictionary_key(translation)
+        obolo_meaning = search.searched_text.strip()
+    if not english_word or not obolo_meaning:
+        raise HTTPException(status_code=400, detail="A valid English word and Obolo meaning are required.")
+
+    now = datetime.utcnow().isoformat()
+    status = "approved" if admin.is_super_admin else "reviewer_approved"
+    reason = f"Added from an unavailable search ({search.search_count} searches)."
+    suggestion = DictionarySuggestion(
+        submitted_by=admin.id,
+        suggestion_type="addition",
+        english_word=english_word,
+        obolo_meaning=obolo_meaning,
+        reason=reason,
+        status=status,
+        reviewed_at=now,
+    )
+    db.add(suggestion)
+
+    if admin.is_super_admin:
+        entry = db.query(ApprovedDictionaryEntry).filter(
+            ApprovedDictionaryEntry.english_word == english_word
+        ).first()
+        if entry:
+            entry.obolo_meaning = obolo_meaning
+            entry.normalized_obolo_meaning = normalize_dictionary_key(obolo_meaning)
+            entry.updated_at = now
+        else:
+            db.add(ApprovedDictionaryEntry(
+                english_word=english_word,
+                obolo_meaning=obolo_meaning,
+                normalized_obolo_meaning=normalize_dictionary_key(obolo_meaning),
+                updated_at=now,
+            ))
+
+    search.status = status
+    db.commit()
+    db.refresh(suggestion)
+    return {
+        "id": suggestion.id,
+        "status": status,
+        "message": "Translation added to the dictionary." if admin.is_super_admin
+        else "Translation sent to the super admin for final approval.",
+    }
 
 # --- CHAT SESSION & HISTORY ROUTES (Require Login) ---
 @app.post("/api/sessions")

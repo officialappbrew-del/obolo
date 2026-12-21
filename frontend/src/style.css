@@ -760,6 +760,40 @@ textarea:focus {
     color: #7f8c8d;
     font-size: 0.82rem;
 }
+.untranslated-search-action {
+    display: flex;
+    align-items: flex-end;
+    gap: 0.75rem;
+    margin-top: 0.75rem;
+}
+.untranslated-search-action label {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 0.35rem;
+    color: #7f8c8d;
+    font-size: 0.85rem;
+}
+.untranslated-search-action input {
+    width: 100%;
+    padding: 0.65rem 0.75rem;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+}
+.untranslated-search-action button {
+    flex-shrink: 0;
+    border: 0;
+    border-radius: 8px;
+    padding: 0.7rem 0.85rem;
+    color: white;
+    font-weight: bold;
+    background: var(--accent-green);
+    cursor: pointer;
+}
+.untranslated-search-action button:disabled {
+    opacity: 0.55;
+    cursor: wait;
+}
 .status-badge {
     border-radius: 999px;
     padding: 0.2rem 0.55rem;
@@ -1014,6 +1048,7 @@ textarea:focus {
     .dashboard-title,
     .dashboard-section-heading { align-items: flex-start; flex-direction: column; }
     .dashboard-section { padding: 1rem; }
+    .untranslated-search-action { align-items: stretch; flex-direction: column; }
     .contribution-pagination { align-items: flex-start; flex-direction: column; }
     .contribution-pagination > div { flex-wrap: wrap; }
     .hero-text h1 { font-size: 2rem; }
