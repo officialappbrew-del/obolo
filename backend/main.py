@@ -1102,6 +1102,36 @@ def review_translation_dispute(
     }
 
 # --- COMMUNITY DICTIONARY CONTRIBUTIONS ---
+def find_existing_dictionary_contributions(english_words, db: Session):
+    candidates_by_word = {
+        word: english_dictionary_candidates(word)
+        for word in english_words
+    }
+    all_candidates = {
+        candidate
+        for candidates in candidates_by_word.values()
+        for candidate in candidates
+    }
+    dictionary_entries = get_effective_dictionary_entries(db)
+    pending_words = {
+        suggestion.english_word
+        for suggestion in db.query(DictionarySuggestion).filter(
+            DictionarySuggestion.english_word.in_(all_candidates),
+            DictionarySuggestion.status.in_(("pending", "reviewer_approved")),
+        ).all()
+    }
+
+    matches = {}
+    for word, candidates in candidates_by_word.items():
+        for candidate in candidates:
+            if candidate in dictionary_entries:
+                matches[word] = ("dictionary", candidate)
+                break
+            if candidate in pending_words:
+                matches[word] = ("pending", candidate)
+                break
+    return matches
+
 @app.post("/api/dictionary/suggestions")
 def submit_dictionary_word(
     submission: DictionarySubmission,
@@ -1112,6 +1142,19 @@ def submit_dictionary_word(
     obolo_meaning = submission.obolo_meaning.strip()
     if not english_word or not obolo_meaning:
         raise HTTPException(status_code=400, detail="English word and Obolo meaning are required.")
+
+    existing = find_existing_dictionary_contributions([english_word], db).get(english_word)
+    if existing:
+        kind, matched_word = existing
+        if kind == "dictionary":
+            raise HTTPException(
+                status_code=409,
+                detail=f"“{english_word}” already exists in the dictionary as “{matched_word}”. Use the dispute form to suggest a correction.",
+            )
+        raise HTTPException(
+            status_code=409,
+            detail=f"“{english_word}” has already been submitted as “{matched_word}” and is awaiting review.",
+        )
 
     suggestion = DictionarySuggestion(
         submitted_by=current_user.id,
@@ -1160,6 +1203,20 @@ def submit_dictionary_words_bulk(
         seen_words.add(english_word)
         normalized_entries.append(
             (english_word, obolo_meaning, item.reason.strip() if item.reason else None)
+        )
+
+    existing_matches = find_existing_dictionary_contributions(
+        [english_word for english_word, _, _ in normalized_entries],
+        db,
+    )
+    if existing_matches:
+        existing_terms = [
+            f"“{english_word}” ({'already in the dictionary' if kind == 'dictionary' else 'awaiting review'} as “{matched_word}”)"
+            for english_word, (kind, matched_word) in existing_matches.items()
+        ]
+        raise HTTPException(
+            status_code=409,
+            detail=f"Some entries already exist or are awaiting review: {', '.join(existing_terms)}. Remove them from the batch before submitting.",
         )
 
     suggestions = [
