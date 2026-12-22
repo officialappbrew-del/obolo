@@ -196,6 +196,46 @@ def ensure_schema():
 
 ensure_schema()
 
+def attach_unassigned_history():
+    db = SessionLocal()
+    try:
+        user_ids = [
+            row[0]
+            for row in db.query(ChatHistory.user_id).filter(
+                ChatHistory.user_id.isnot(None),
+                ChatHistory.session_id.is_(None),
+            ).distinct().all()
+        ]
+        for user_id in user_ids:
+            first_timestamp, last_timestamp = db.query(
+                func.min(ChatHistory.timestamp),
+                func.max(ChatHistory.timestamp),
+            ).filter(
+                ChatHistory.user_id == user_id,
+                ChatHistory.session_id.is_(None),
+            ).one()
+            now = datetime.utcnow().isoformat()
+            session = ChatSession(
+                user_id=user_id,
+                title="Previous translations",
+                created_at=first_timestamp or now,
+                updated_at=last_timestamp or now,
+            )
+            db.add(session)
+            db.flush()
+            db.query(ChatHistory).filter(
+                ChatHistory.user_id == user_id,
+                ChatHistory.session_id.is_(None),
+            ).update(
+                {ChatHistory.session_id: session.id},
+                synchronize_session=False,
+            )
+        db.commit()
+    finally:
+        db.close()
+
+attach_unassigned_history()
+
 # --- SECURITY SETUP ---
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 security = HTTPBearer(auto_error=False)
@@ -824,6 +864,8 @@ async def translate(
                 ChatSession.id == req.session_id,
                 ChatSession.user_id == current_user.id,
             ).first()
+            if not session:
+                raise HTTPException(status_code=404, detail="Chat session not found.")
         if not session:
             session = ChatSession(user_id=current_user.id, title=req.text[:45])
             db.add(session)
@@ -840,8 +882,6 @@ async def translate(
         )
         db.add(history)
         session.updated_at = datetime.utcnow().isoformat()
-        if session.title == "New translation":
-            session.title = req.text[:45]
         db.commit()
 
     return {"translation": translation, "session_id": session.id if current_user else None}
@@ -1141,22 +1181,7 @@ def review_dictionary_suggestion(
     db.commit()
     return {"message": f"Submission {status}.", "status": status}
 
-@app.get("/api/admin/dictionary/entries")
-def list_dictionary_entries(
-    search: str = "",
-    page: int = 1,
-    page_size: int = 15,
-    db: Session = Depends(get_db),
-    super_admin: User = Depends(require_super_admin),
-):
-    if page < 1:
-        raise HTTPException(status_code=400, detail="Page must be at least 1.")
-    if page_size < 1 or page_size > 50:
-        raise HTTPException(status_code=400, detail="Page size must be between 1 and 50.")
-    search = search.strip().casefold()
-    if len(search) > 100:
-        raise HTTPException(status_code=400, detail="Search must be 100 characters or fewer.")
-
+def get_effective_dictionary_entries(db: Session):
     load_dictionary()
     entries = {
         word: {
@@ -1177,7 +1202,36 @@ def list_dictionary_entries(
             "obolo_meaning": entry.obolo_meaning,
             "source": "approved",
         }
+    return entries
 
+@app.get("/api/admin/dictionary/export")
+def export_dictionary_entries(
+    db: Session = Depends(get_db),
+    super_admin: User = Depends(require_super_admin),
+):
+    entries = get_effective_dictionary_entries(db)
+    return {
+        entry["english_word"]: entry["obolo_meaning"]
+        for entry in sorted(entries.values(), key=lambda item: item["english_word"])
+    }
+
+@app.get("/api/admin/dictionary/entries")
+def list_dictionary_entries(
+    search: str = "",
+    page: int = 1,
+    page_size: int = 15,
+    db: Session = Depends(get_db),
+    super_admin: User = Depends(require_super_admin),
+):
+    if page < 1:
+        raise HTTPException(status_code=400, detail="Page must be at least 1.")
+    if page_size < 1 or page_size > 50:
+        raise HTTPException(status_code=400, detail="Page size must be between 1 and 50.")
+    search = search.strip().casefold()
+    if len(search) > 100:
+        raise HTTPException(status_code=400, detail="Search must be 100 characters or fewer.")
+
+    entries = get_effective_dictionary_entries(db)
     matching_entries = [
         entry
         for entry in entries.values()
@@ -1376,7 +1430,7 @@ def create_chat_session(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    title = input.title.strip() if input.title and input.title.strip() else "New translation"
+    title = input.title.strip() if input.title and input.title.strip() else "New chat"
     session = ChatSession(user_id=current_user.id, title=title)
     db.add(session)
     db.commit()
@@ -1440,6 +1494,8 @@ def rename_chat_session(
     title = input.title.strip() if input.title and input.title.strip() else ""
     if not title:
         raise HTTPException(status_code=400, detail="Session title cannot be empty.")
+    if len(title) > 100:
+        raise HTTPException(status_code=400, detail="Session title must be 100 characters or fewer.")
     session = db.query(ChatSession).filter(
         ChatSession.id == session_id,
         ChatSession.user_id == current_user.id,

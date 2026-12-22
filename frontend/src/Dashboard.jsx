@@ -33,6 +33,7 @@ function Dashboard({ token, account, onNotice }) {
   const isAdmin = Boolean(account?.is_admin || account?.is_super_admin);
   const isSuperAdmin = Boolean(account?.is_super_admin);
   const [accountTab, setAccountTab] = useState('overview');
+  const [dashboardModal, setDashboardModal] = useState(null);
   const [period, setPeriod] = useState('day');
   const [personal, setPersonal] = useState(emptyStats);
   const [analytics, setAnalytics] = useState(null);
@@ -44,12 +45,12 @@ function Dashboard({ token, account, onNotice }) {
   const [resolvingDispute, setResolvingDispute] = useState(null);
   const [users, setUsers] = useState([]);
   const [dictionaryEntries, setDictionaryEntries] = useState([]);
+  const [dictionaryExportLoading, setDictionaryExportLoading] = useState(false);
   const [dictionaryPagination, setDictionaryPagination] = useState({ page: 1, page_size: 15, total_items: 0, total_pages: 0 });
   const [dictionarySearchInput, setDictionarySearchInput] = useState('');
   const [dictionarySearch, setDictionarySearch] = useState('');
   const [dictionaryPage, setDictionaryPage] = useState(1);
   const [dictionaryRevision, setDictionaryRevision] = useState(0);
-  const [editingDictionaryWord, setEditingDictionaryWord] = useState(null);
   const [dictionaryWordEdit, setDictionaryWordEdit] = useState('');
   const [dictionaryMeaningEdit, setDictionaryMeaningEdit] = useState('');
   const [loading, setLoading] = useState(true);
@@ -58,6 +59,8 @@ function Dashboard({ token, account, onNotice }) {
   const [addingTranslationFor, setAddingTranslationFor] = useState(null);
   const [translationDisputesLoading, setTranslationDisputesLoading] = useState(false);
   const [usersLoading, setUsersLoading] = useState(false);
+  const [creatingAdmin, setCreatingAdmin] = useState(false);
+  const [updatingUserRole, setUpdatingUserRole] = useState(false);
   const [dictionaryEntriesLoading, setDictionaryEntriesLoading] = useState(false);
   const [savingDictionaryWord, setSavingDictionaryWord] = useState(false);
   const [submittingKind, setSubmittingKind] = useState(null);
@@ -73,6 +76,10 @@ function Dashboard({ token, account, onNotice }) {
   const [adminForm, setAdminForm] = useState({ username: '', password: '' });
   const [reviewValues, setReviewValues] = useState({});
   const [commentValues, setCommentValues] = useState({});
+
+  function openDashboardModal(type, item = null) {
+    setDashboardModal({ type, item });
+  }
 
   useEffect(() => {
     let active = true;
@@ -267,6 +274,7 @@ function Dashboard({ token, account, onNotice }) {
       });
       setMeaningRequestForm({ word: '', reason: '' });
       await refreshPersonal();
+      setDashboardModal(null);
       onNotice('Meaning request submitted. You can track its status below.', 'success');
     } catch (error) {
       onNotice(error.message, 'error');
@@ -294,6 +302,7 @@ function Dashboard({ token, account, onNotice }) {
       if (isDispute) setDisputeForm({ word: '', meaning: '', reason: '' });
       else setSubmissionForm({ word: '', meaning: '', reason: '' });
       await refreshPersonal();
+      setDashboardModal(null);
       onNotice('Submitted successfully. You can track its status below.', 'success');
     } catch (error) {
       onNotice(error.message, 'error');
@@ -319,6 +328,7 @@ function Dashboard({ token, account, onNotice }) {
         }),
       });
       await refreshPersonal();
+      setDashboardModal(null);
       onNotice(`Submission ${status.replace('_', ' ')}.`, 'success');
     } catch (error) {
       onNotice(error.message, 'error');
@@ -366,6 +376,7 @@ function Dashboard({ token, account, onNotice }) {
       });
       setUntranslatedSearches(await apiRequest('/api/admin/untranslated-searches', { token }));
       setUntranslatedSearchTranslations((current) => ({ ...current, [item.id]: '' }));
+      setDashboardModal(null);
       onNotice(result.message, 'success');
     } catch (error) {
       onNotice(error.message, 'error');
@@ -400,6 +411,7 @@ function Dashboard({ token, account, onNotice }) {
         ...current,
         [item.id]: updated.admin_note || '',
       }));
+      setDashboardModal(null);
       onNotice(updated.message, 'success');
     } catch (error) {
       onNotice(error.message, 'error');
@@ -410,6 +422,8 @@ function Dashboard({ token, account, onNotice }) {
 
   async function createAdmin(event) {
     event.preventDefault();
+    if (creatingAdmin) return;
+    setCreatingAdmin(true);
     try {
       await apiRequest('/api/super-admin/users', {
         token,
@@ -419,13 +433,18 @@ function Dashboard({ token, account, onNotice }) {
       });
       setAdminForm({ username: '', password: '' });
       setUsers(await apiRequest('/api/super-admin/users', { token }));
+      setDashboardModal(null);
       onNotice('Administrator account created.', 'success');
     } catch (error) {
       onNotice(error.message, 'error');
+    } finally {
+      setCreatingAdmin(false);
     }
   }
 
   async function toggleAdmin(user) {
+    if (updatingUserRole) return;
+    setUpdatingUserRole(true);
     try {
       await apiRequest('/api/super-admin/users/role', {
         token,
@@ -434,9 +453,12 @@ function Dashboard({ token, account, onNotice }) {
         body: JSON.stringify({ username: user.username, is_admin: !user.is_admin }),
       });
       setUsers(await apiRequest('/api/super-admin/users', { token }));
+      setDashboardModal(null);
       onNotice(user.is_admin ? 'Administrator access removed.' : 'Administrator access granted.', 'success');
     } catch (error) {
       onNotice(error.message, 'error');
+    } finally {
+      setUpdatingUserRole(false);
     }
   }
 
@@ -460,7 +482,6 @@ function Dashboard({ token, account, onNotice }) {
           obolo_meaning: meaning,
         }),
       });
-      setEditingDictionaryWord(null);
       setDictionaryWordEdit('');
       setDictionaryMeaningEdit('');
       setDictionaryEntries((current) => current
@@ -479,11 +500,47 @@ function Dashboard({ token, account, onNotice }) {
             : entry
         )));
       setDictionaryRevision((revision) => revision + 1);
+      setDashboardModal(null);
       onNotice('Dictionary entry updated.', 'success');
     } catch (error) {
       onNotice(error.message, 'error');
     } finally {
       setSavingDictionaryWord(false);
+    }
+  }
+
+  async function viewDictionaryJson() {
+    if (dictionaryExportLoading) return;
+    setDictionaryExportLoading(true);
+    try {
+      const entries = await apiRequest('/api/admin/dictionary/export', { token });
+      openDashboardModal('dictionary-json', JSON.stringify(entries, null, 2));
+    } catch (error) {
+      onNotice(error.message, 'error');
+    } finally {
+      setDictionaryExportLoading(false);
+    }
+  }
+
+  async function downloadDictionaryJson() {
+    if (dictionaryExportLoading) return;
+    setDictionaryExportLoading(true);
+    try {
+      const entries = await apiRequest('/api/admin/dictionary/export', { token });
+      const json = JSON.stringify(entries, null, 2);
+      const file = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(file);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'obolo-dictionary.json';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      onNotice(error.message, 'error');
+    } finally {
+      setDictionaryExportLoading(false);
     }
   }
 
@@ -512,6 +569,7 @@ function Dashboard({ token, account, onNotice }) {
   }
 
   return (
+    <>
     <div className="dashboard">
       <div className="dashboard-title">
         <div>
@@ -616,40 +674,16 @@ function Dashboard({ token, account, onNotice }) {
       <>
       <section className="dashboard-section">
         <h2>Contribute to the dictionary</h2>
-        <div className="community-grid">
-          <form className="community-panel" onSubmit={(event) => submitWord(event, false)}>
-            <h3>Add a word</h3>
-            <input required value={submissionForm.word} onChange={(event) => setFormValue(setSubmissionForm, 'word', event.target.value)} placeholder="English word or phrase" />
-            <input required value={submissionForm.meaning} onChange={(event) => setFormValue(setSubmissionForm, 'meaning', event.target.value)} placeholder="Obolo meaning" />
-            <textarea value={submissionForm.reason} onChange={(event) => setFormValue(setSubmissionForm, 'reason', event.target.value)} placeholder="Reason or source (optional)" />
-            <button className="action-btn" type="submit" disabled={Boolean(submittingKind)}>
-              {submittingKind === 'addition'
-                ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Submitting...</>
-                : 'Submit for review'}
-            </button>
-          </form>
-          <form className="community-panel" onSubmit={(event) => submitWord(event, true)}>
-            <h3>Dispute a meaning</h3>
-            <input required value={disputeForm.word} onChange={(event) => setFormValue(setDisputeForm, 'word', event.target.value)} placeholder="English word or phrase" />
-            <input required value={disputeForm.meaning} onChange={(event) => setFormValue(setDisputeForm, 'meaning', event.target.value)} placeholder="Correct Obolo meaning" />
-            <textarea required value={disputeForm.reason} onChange={(event) => setFormValue(setDisputeForm, 'reason', event.target.value)} placeholder="Explain why the current meaning is incorrect" />
-            <button className="action-btn" type="submit" disabled={Boolean(submittingKind)}>
-              {submittingKind === 'dispute'
-                ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Submitting dispute...</>
-                : 'Submit dispute'}
-            </button>
-          </form>
-          <form className="community-panel meaning-request-panel" onSubmit={submitMeaningRequest}>
-            <h3>Request a meaning</h3>
-            <p>If a word is missing from the dictionary, request that the community add its meaning.</p>
-            <input required value={meaningRequestForm.word} onChange={(event) => setFormValue(setMeaningRequestForm, 'word', event.target.value)} placeholder="English word or phrase" />
-            <textarea value={meaningRequestForm.reason} onChange={(event) => setFormValue(setMeaningRequestForm, 'reason', event.target.value)} placeholder="Context or notes (optional)" />
-            <button className="action-btn" type="submit" disabled={Boolean(submittingKind)}>
-                {submittingKind === 'meaning_request'
-                  ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Submitting request...</>
-                  : 'Request meaning'}
-            </button>
-          </form>
+        <div className="dashboard-action-buttons">
+          <button type="button" className="approve-btn" onClick={() => openDashboardModal('add-word')}>
+            Add a word
+          </button>
+          <button type="button" className="clear-filters-btn" onClick={() => openDashboardModal('dictionary-dispute')}>
+            Dispute a meaning
+          </button>
+          <button type="button" className="clear-filters-btn" onClick={() => openDashboardModal('meaning-request')}>
+            Request a meaning
+          </button>
         </div>
       </section>
 
@@ -657,20 +691,32 @@ function Dashboard({ token, account, onNotice }) {
         <h2>Your translation reports</h2>
         {personal.translation_disputes?.length
           ? (
-            <div className="user-dispute-list">
-              {personal.translation_disputes.map((item) => (
-                <article className="user-dispute-row" key={item.id}>
-                  <div className="suggestion-meta">
-                    <span>{item.created_at ? new Date(item.created_at).toLocaleDateString() : ''}</span>
-                    <span className={`status-badge ${item.status}`}>
-                      {item.status === 'pending' ? 'Pending review' : item.status === 'resolved' ? 'Resolved' : 'Dismissed'}
-                    </span>
-                  </div>
-                  <p><strong>{item.source_text}</strong> → {item.translated_text}</p>
-                  <p><strong>Your reason:</strong> {item.reason}</p>
-                  {item.admin_note && <p><strong>Admin response:</strong> {item.admin_note}</p>}
-                </article>
-              ))}
+            <div className="dashboard-table-wrap">
+              <table className="dashboard-table">
+                <thead>
+                  <tr><th>Date</th><th>Translation</th><th>Status</th><th /></tr>
+                </thead>
+                <tbody>
+                  {personal.translation_disputes.map((item) => (
+                    <tr key={item.id}>
+                      <td>{item.created_at ? new Date(item.created_at).toLocaleDateString() : '—'}</td>
+                      <td className="table-truncate" title={`${item.source_text} → ${item.translated_text}`}>
+                        {item.source_text} → {item.translated_text}
+                      </td>
+                      <td>
+                        <span className={`status-badge ${item.status}`}>
+                          {item.status === 'pending' ? 'Pending review' : item.status === 'resolved' ? 'Resolved' : 'Dismissed'}
+                        </span>
+                      </td>
+                      <td>
+                        <button className="table-action" type="button" onClick={() => openDashboardModal('user-dispute', item)}>
+                          Details
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )
           : <p>You haven't reported a translation yet.</p>}
@@ -745,17 +791,30 @@ function Dashboard({ token, account, onNotice }) {
         {loading
           ? <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading your contributions...</p>
           : personal.contributions.length
-            ? personal.contributions.map((item) => (
-              <article className="suggestion-card" key={item.id}>
-                <div className="suggestion-meta">
-                    <span>{item.suggestion_type.replace('_', ' ')} · {item.created_at ? new Date(item.created_at).toLocaleDateString() : ''}</span>
-                  <span className={`status-badge ${item.status}`}>{item.status.replace('_', ' ')}</span>
-                </div>
-                  <strong>{item.english_word}</strong> → {item.obolo_meaning || (item.suggestion_type === 'meaning_request' ? 'Meaning requested' : '')}
-                {item.reason && <p>{item.reason}</p>}
-                {item.admin_note && <p><strong>Admin note:</strong> {item.admin_note}</p>}
-              </article>
-            ))
+            ? (
+              <div className="dashboard-table-wrap">
+                <table className="dashboard-table">
+                  <thead>
+                    <tr><th>Date</th><th>Type</th><th>Word</th><th>Status</th><th /></tr>
+                  </thead>
+                  <tbody>
+                    {personal.contributions.map((item) => (
+                      <tr key={item.id}>
+                        <td>{item.created_at ? new Date(item.created_at).toLocaleDateString() : '—'}</td>
+                        <td>{item.suggestion_type.replace('_', ' ')}</td>
+                        <td className="table-truncate" title={item.english_word}>{item.english_word}</td>
+                        <td><span className={`status-badge ${item.status}`}>{item.status.replace('_', ' ')}</span></td>
+                        <td>
+                          <button className="table-action" type="button" onClick={() => openDashboardModal('contribution', item)}>
+                            Details
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )
             : <p>{contributionSearch || contributionStatus !== 'all' || contributionType !== 'all'
                 ? 'No contributions match these filters.'
                 : 'You have not submitted any words, disputes, or meaning requests yet.'}</p>}
@@ -795,83 +854,30 @@ function Dashboard({ token, account, onNotice }) {
           {loading
             ? <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading submissions...</p>
             : reviewQueue.length
-              ? reviewQueue.map((item) => {
-                const values = reviewValues[item.id] || {};
-                return (
-                  <article className="suggestion-card moderation-card" key={item.id}>
-                    <div className="suggestion-meta">
-                      <span>{item.submitted_by} · {item.suggestion_type}</span>
-                      <span className={`status-badge ${item.status}`}>{item.status.replace('_', ' ')}</span>
-                    </div>
-                    <strong>{item.english_word}</strong> → {item.obolo_meaning || (item.suggestion_type === 'meaning_request' ? 'Meaning requested' : '')}
-                    {item.reason && <p>{item.reason}</p>}
-                    {(item.comments || []).map((comment) => (
-                      <div className="comment-row" key={comment.id}>
-                        <strong>{comment.username}:</strong> {comment.comment}
-                      </div>
-                    ))}
-                    <div className="review-actions dashboard-review-actions">
-                      <input
-                        aria-label={`Corrected meaning for ${item.english_word}`}
-                        value={values.meaning ?? item.obolo_meaning}
-                        onChange={(event) => setReviewValues((current) => ({
-                          ...current,
-                          [item.id]: { ...values, meaning: event.target.value },
-                        }))}
-                        placeholder="Corrected meaning"
-                      />
-                      <input
-                        aria-label={`Admin note for ${item.english_word}`}
-                        value={values.note || ''}
-                        onChange={(event) => setReviewValues((current) => ({
-                          ...current,
-                          [item.id]: { ...values, note: event.target.value },
-                        }))}
-                        placeholder="Admin note"
-                      />
-                      {isSuperAdmin
-                        ? (
-                          <button
-                            className="approve-btn"
-                            type="button"
-                            disabled={Boolean(reviewingAction)}
-                            onClick={() => reviewSuggestion(item, 'approved')}
-                          >
-                            {reviewingAction === `${item.id}:approved`
-                              ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Approving...</>
-                              : 'Final approve'}
-                          </button>
-                        )
-                        : (
-                          <button
-                            className="approve-btn"
-                            type="button"
-                            disabled={Boolean(reviewingAction)}
-                            onClick={() => reviewSuggestion(item, 'reviewer_approved')}
-                          >
-                            {reviewingAction === `${item.id}:reviewer_approved`
-                              ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Sending...</>
-                              : 'Send for final approval'}
-                          </button>
-                        )}
-                      {item.status !== 'rejected'
-                        ? (
-                          <button
-                            className="reject-btn"
-                            type="button"
-                            disabled={Boolean(reviewingAction)}
-                            onClick={() => reviewSuggestion(item, 'rejected')}
-                          >
-                            {reviewingAction === `${item.id}:rejected`
-                              ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Rejecting...</>
-                              : 'Reject'}
-                          </button>
-                        )
-                        : null}
-                    </div>
-                  </article>
-                );
-              })
+              ? (
+                <div className="dashboard-table-wrap">
+                  <table className="dashboard-table">
+                    <thead>
+                      <tr><th>Word</th><th>Type</th><th>Submitted by</th><th>Status</th><th /></tr>
+                    </thead>
+                    <tbody>
+                      {reviewQueue.map((item) => (
+                        <tr key={item.id}>
+                          <td className="table-truncate" title={item.english_word}>{item.english_word}</td>
+                          <td>{item.suggestion_type.replace('_', ' ')}</td>
+                          <td>{item.submitted_by}</td>
+                          <td><span className={`status-badge ${item.status}`}>{item.status.replace('_', ' ')}</span></td>
+                          <td>
+                            <button className="table-action" type="button" onClick={() => openDashboardModal('suggestion', item)}>
+                              Review
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )
               : <p>No submissions are waiting for review.</p>}
         </section>
       )}
@@ -883,85 +889,34 @@ function Dashboard({ token, account, onNotice }) {
           {translationDisputesLoading
             ? <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading translation disputes...</p>
             : translationDisputes.length
-              ? translationDisputes.map((item) => (
-                <article className="suggestion-card" key={item.id}>
-                  <div className="suggestion-meta">
-                    <span>{item.username} · {item.created_at ? new Date(item.created_at).toLocaleDateString() : ''}</span>
-                    <span className={`status-badge ${item.status}`}>
-                      {item.status === 'pending' ? 'Pending' : item.status === 'resolved' ? 'Resolved' : 'Dismissed'}
-                    </span>
-                  </div>
-                  <p><strong>Original ({item.source_lang}):</strong> {item.source_text}</p>
-                  <p><strong>Translation ({item.target_lang}):</strong> {item.translated_text}</p>
-                  <p><strong>Reason:</strong> {item.reason}</p>
-                  <div className="dispute-review-actions">
-                    <label>
-                      Resolution note (visible to the user)
-                      <textarea
-                        rows="2"
-                        maxLength={2000}
-                        value={disputeResolutionNotes[item.id] ?? item.admin_note ?? ''}
-                        onChange={(event) => setDisputeResolutionNotes((current) => ({
-                          ...current,
-                          [item.id]: event.target.value,
-                        }))}
-                        placeholder="Explain what was reviewed or changed"
-                      />
-                    </label>
-                    <div className="dispute-review-buttons">
-                      {item.status === 'pending'
-                        ? (
-                          <>
-                            <button
-                              className="approve-btn"
-                              type="button"
-                              disabled={Boolean(resolvingDispute)}
-                              onClick={() => reviewTranslationDispute(item, 'resolved')}
-                            >
-                              {resolvingDispute === `${item.id}:resolved`
-                                ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Resolving...</>
-                                : 'Mark resolved'}
+              ? (
+                <div className="dashboard-table-wrap">
+                  <table className="dashboard-table">
+                    <thead>
+                      <tr><th>Date</th><th>User</th><th>Original text</th><th>Status</th><th /></tr>
+                    </thead>
+                    <tbody>
+                      {translationDisputes.map((item) => (
+                        <tr key={item.id}>
+                          <td>{item.created_at ? new Date(item.created_at).toLocaleDateString() : '—'}</td>
+                          <td>{item.username}</td>
+                          <td className="table-truncate" title={item.source_text}>{item.source_text}</td>
+                          <td>
+                            <span className={`status-badge ${item.status}`}>
+                              {item.status === 'pending' ? 'Pending' : item.status === 'resolved' ? 'Resolved' : 'Dismissed'}
+                            </span>
+                          </td>
+                          <td>
+                            <button className="table-action" type="button" onClick={() => openDashboardModal('translation-dispute', item)}>
+                              Review
                             </button>
-                            <button
-                              className="reject-btn"
-                              type="button"
-                              disabled={Boolean(resolvingDispute)}
-                              onClick={() => reviewTranslationDispute(item, 'dismissed')}
-                            >
-                              {resolvingDispute === `${item.id}:dismissed`
-                                ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Dismissing...</>
-                                : 'Dismiss'}
-                            </button>
-                          </>
-                        )
-                        : (
-                          <>
-                            <button
-                              className="approve-btn"
-                              type="button"
-                              disabled={Boolean(resolvingDispute)}
-                              onClick={() => reviewTranslationDispute(item, item.status)}
-                            >
-                              {resolvingDispute === `${item.id}:${item.status}`
-                                ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Saving...</>
-                                : 'Update outcome'}
-                            </button>
-                            <button
-                              className="clear-filters-btn"
-                              type="button"
-                              disabled={Boolean(resolvingDispute)}
-                              onClick={() => reviewTranslationDispute(item, 'pending')}
-                            >
-                              {resolvingDispute === `${item.id}:pending`
-                                ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Reopening...</>
-                                : 'Reopen'}
-                            </button>
-                          </>
-                        )}
-                    </div>
-                  </div>
-                </article>
-              ))
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )
               : <p>No translation disputes have been submitted.</p>}
         </section>
       )}
@@ -979,52 +934,31 @@ function Dashboard({ token, account, onNotice }) {
             ? <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading unavailable searches...</p>
             : untranslatedSearches.length
               ? (
-                <div className="untranslated-search-list">
-                  {untranslatedSearches.map((item) => (
-                    <article className="untranslated-search-card" key={item.id}>
-                      <div className="untranslated-search-info">
-                        <div className="untranslated-search-topline">
-                          <strong>{item.searched_text}</strong>
-                          <span className={`status-badge ${item.status}`}>
-                            {item.status === 'reviewer_approved' ? 'Awaiting approval' : 'Pending'}
-                          </span>
-                        </div>
-                        <small>
-                          {item.source_lang.toUpperCase()} → {item.target_lang.toUpperCase()}
-                          {' · '}{item.search_count} searches
-                          {' · '}{new Date(item.last_searched_at).toLocaleDateString()}
-                        </small>
-                      </div>
-                      {item.status === 'pending' && (
-                        <form
-                          className="untranslated-search-action"
-                          onSubmit={(event) => {
-                            event.preventDefault();
-                            addTranslationForSearch(item);
-                          }}
-                        >
-                          <label>
-                            Translation in {item.target_lang === 'en' ? 'English' : 'Obolo'}
-                            <input
-                              required
-                              maxLength={300}
-                              value={untranslatedSearchTranslations[item.id] || ''}
-                              onChange={(event) => setUntranslatedSearchTranslations((current) => ({
-                                ...current,
-                                [item.id]: event.target.value,
-                              }))}
-                              placeholder="Enter translation"
-                            />
-                          </label>
-                          <button className="approve-btn" type="submit" disabled={Boolean(addingTranslationFor)}>
-                            {addingTranslationFor === item.id
-                              ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Adding...</>
-                              : isSuperAdmin ? 'Add' : 'Submit'}
-                          </button>
-                        </form>
-                      )}
-                    </article>
-                  ))}
+                <div className="dashboard-table-wrap">
+                  <table className="dashboard-table">
+                    <thead>
+                      <tr><th>Word or phrase</th><th>Languages</th><th>Searches</th><th>Status</th><th /></tr>
+                    </thead>
+                    <tbody>
+                      {untranslatedSearches.map((item) => (
+                        <tr key={item.id}>
+                          <td className="table-truncate" title={item.searched_text}>{item.searched_text}</td>
+                          <td>{item.source_lang.toUpperCase()} → {item.target_lang.toUpperCase()}</td>
+                          <td>{item.search_count}</td>
+                          <td>
+                            <span className={`status-badge ${item.status}`}>
+                              {item.status === 'reviewer_approved' ? 'Awaiting approval' : 'Pending'}
+                            </span>
+                          </td>
+                          <td>
+                            <button className="table-action" type="button" onClick={() => openDashboardModal('untranslated-search', item)}>
+                              {item.status === 'pending' ? 'Add translation' : 'Details'}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )
               : <p>No unavailable word searches have been recorded.</p>}
@@ -1036,7 +970,28 @@ function Dashboard({ token, account, onNotice }) {
           <div className="dashboard-section-heading">
             <div>
               <h2>Manage dictionary entries</h2>
-              <p>Correct word spellings and meanings for approved and built-in entries.</p>
+              <p>Correct entries and view or download the complete active lookup as JSON.</p>
+            </div>
+            <div className="dictionary-export-actions">
+              <button
+                className="clear-filters-btn"
+                type="button"
+                onClick={viewDictionaryJson}
+                disabled={dictionaryExportLoading}
+              >
+                {dictionaryExportLoading
+                  ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Loading JSON</>
+                  : 'View JSON'}
+              </button>
+              <button
+                className="approve-btn"
+                type="button"
+                onClick={downloadDictionaryJson}
+                disabled={dictionaryExportLoading}
+              >
+                <i className={`fa-solid ${dictionaryExportLoading ? 'fa-spinner fa-spin' : 'fa-download'}`} aria-hidden="true" />
+                {dictionaryExportLoading ? ' Preparing...' : ' Download JSON'}
+              </button>
             </div>
           </div>
           <form
@@ -1072,77 +1027,38 @@ function Dashboard({ token, account, onNotice }) {
             ? <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading dictionary entries...</p>
             : dictionaryEntries.length
               ? (
-                <div className="dictionary-entry-list">
-                  {dictionaryEntries.map((item) => (
-                    <article className="dictionary-entry-row" key={item.english_word}>
-                      <div className="dictionary-entry-word">
-                        <strong>{item.english_word}</strong>
-                        <span className={`dictionary-source-badge ${item.source}`}>
-                          {item.source === 'approved' ? 'Approved entry' : 'Built-in entry'}
-                        </span>
-                      </div>
-                      {editingDictionaryWord === item.english_word
-                        ? (
-                          <form
-                            className="dictionary-entry-edit"
-                            onSubmit={(event) => {
-                              event.preventDefault();
-                              saveDictionaryMeaning(item);
-                            }}
-                          >
-                            <input
-                              required
-                              maxLength={300}
-                              aria-label="English word"
-                              placeholder="English word"
-                              value={dictionaryWordEdit}
-                              onChange={(event) => setDictionaryWordEdit(event.target.value)}
-                            />
-                            <input
-                              required
-                              maxLength={300}
-                              aria-label={`Obolo meaning for ${item.english_word}`}
-                              placeholder="Obolo meaning"
-                              value={dictionaryMeaningEdit}
-                              onChange={(event) => setDictionaryMeaningEdit(event.target.value)}
-                            />
-                            <button className="approve-btn" type="submit" disabled={savingDictionaryWord}>
-                              {savingDictionaryWord
-                                ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Saving...</>
-                                : 'Save entry'}
-                            </button>
+                <div className="dashboard-table-wrap">
+                  <table className="dashboard-table">
+                    <thead>
+                      <tr><th>Word</th><th>Obolo meaning</th><th>Source</th><th /></tr>
+                    </thead>
+                    <tbody>
+                      {dictionaryEntries.map((item) => (
+                        <tr key={item.english_word}>
+                          <td className="table-truncate" title={item.english_word}>{item.english_word}</td>
+                          <td className="table-truncate" title={item.obolo_meaning}>{item.obolo_meaning}</td>
+                          <td>
+                            <span className={`dictionary-source-badge ${item.source}`}>
+                              {item.source === 'approved' ? 'Approved' : 'Built-in'}
+                            </span>
+                          </td>
+                          <td>
                             <button
-                              className="clear-filters-btn"
-                              type="button"
-                              disabled={savingDictionaryWord}
-                              onClick={() => {
-                                setEditingDictionaryWord(null);
-                                setDictionaryWordEdit('');
-                                setDictionaryMeaningEdit('');
-                              }}
-                            >
-                              Cancel
-                            </button>
-                          </form>
-                        )
-                        : (
-                          <div className="dictionary-entry-value">
-                            <span>{item.obolo_meaning}</span>
-                            <button
-                              className="clear-filters-btn"
+                              className="table-action"
                               type="button"
                               onClick={() => {
-                                setEditingDictionaryWord(item.english_word);
                                 setDictionaryWordEdit(item.english_word);
                                 setDictionaryMeaningEdit(item.obolo_meaning);
+                                openDashboardModal('dictionary-entry', item);
                               }}
                             >
-                              <i className="fa-solid fa-pen" aria-hidden="true" /> Edit word & meaning
+                              Edit
                             </button>
-                          </div>
-                        )}
-                    </article>
-                  ))}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )
               : <p>No dictionary entries match your search.</p>}
@@ -1175,33 +1091,362 @@ function Dashboard({ token, account, onNotice }) {
 
       {isSuperAdmin && accountTab === 'users' && (
         <section className="dashboard-section">
-          <h2>Manage administrators</h2>
-          <form className="super-admin-create" onSubmit={createAdmin}>
-            <input required minLength={3} value={adminForm.username} onChange={(event) => setFormValue(setAdminForm, 'username', event.target.value)} placeholder="Admin username" />
-            <input required minLength={8} type="password" value={adminForm.password} onChange={(event) => setFormValue(setAdminForm, 'password', event.target.value)} placeholder="Temporary password" />
-            <button className="approve-btn" type="submit">Create admin account</button>
-          </form>
-          <h3>All users and roles</h3>
+          <div className="dashboard-section-heading">
+            <h2>Manage administrators</h2>
+            <button className="approve-btn" type="button" onClick={() => openDashboardModal('create-admin')}>
+              Create admin
+            </button>
+          </div>
           {usersLoading
             ? <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading users...</p>
             : users.length
-              ? users.map((user) => (
-                <div className="suggestion-card user-role-row" key={user.id}>
-                  <strong>{user.username}</strong>
-                  <span className={`status-badge ${user.is_admin || user.is_super_admin ? 'approved' : 'pending'}`}>
-                    {user.is_super_admin ? 'Super admin' : user.is_admin ? 'Admin' : 'User'}
-                  </span>
-                  {!user.is_super_admin && (
-                    <button className="approve-btn" type="button" onClick={() => toggleAdmin(user)}>
-                      {user.is_admin ? 'Remove admin' : 'Make admin'}
-                    </button>
-                  )}
+              ? (
+                <div className="dashboard-table-wrap">
+                  <table className="dashboard-table">
+                    <thead>
+                      <tr><th>Username</th><th>Role</th><th /></tr>
+                    </thead>
+                    <tbody>
+                      {users.map((user) => (
+                        <tr key={user.id}>
+                          <td>{user.username}</td>
+                          <td>
+                            <span className={`status-badge ${user.is_admin || user.is_super_admin ? 'approved' : 'pending'}`}>
+                              {user.is_super_admin ? 'Super admin' : user.is_admin ? 'Admin' : 'User'}
+                            </span>
+                          </td>
+                          <td>
+                            {!user.is_super_admin && (
+                              <button className="table-action" type="button" onClick={() => openDashboardModal('user-role', user)}>
+                                Manage
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-              ))
+              )
               : <p>No user accounts found.</p>}
         </section>
       )}
     </div>
+    {dashboardModal && (
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="dashboard-modal-title"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setDashboardModal(null);
+        }}
+      >
+        <div className="modal-content dashboard-modal-content">
+          <button className="close-btn" type="button" aria-label="Close dialog" onClick={() => setDashboardModal(null)}>
+            ×
+          </button>
+          <h2 id="dashboard-modal-title">
+            {{
+              'add-word': 'Add a dictionary word',
+              'dictionary-dispute': 'Dispute a dictionary meaning',
+              'meaning-request': 'Request a word meaning',
+              contribution: 'Contribution details',
+              'user-dispute': 'Translation report details',
+              suggestion: 'Review submission',
+              'translation-dispute': 'Review translation report',
+              'untranslated-search': 'Add a missing translation',
+              'dictionary-entry': 'Edit dictionary entry',
+              'dictionary-json': 'Dictionary JSON',
+              'create-admin': 'Create administrator',
+              'user-role': 'Manage user role',
+            }[dashboardModal.type] || 'Details'}
+          </h2>
+
+          {dashboardModal.type === 'dictionary-json' && (
+            <pre className="dictionary-json-preview"><code>{dashboardModal.item}</code></pre>
+          )}
+
+          {dashboardModal.type === 'add-word' && (
+            <form className="dashboard-modal-form" onSubmit={(event) => submitWord(event, false)}>
+              <label>English word or phrase
+                <input required value={submissionForm.word} onChange={(event) => setFormValue(setSubmissionForm, 'word', event.target.value)} />
+              </label>
+              <label>Obolo meaning
+                <input required value={submissionForm.meaning} onChange={(event) => setFormValue(setSubmissionForm, 'meaning', event.target.value)} />
+              </label>
+              <label>Reason or source (optional)
+                <textarea value={submissionForm.reason} onChange={(event) => setFormValue(setSubmissionForm, 'reason', event.target.value)} />
+              </label>
+              <button className="approve-btn" type="submit" disabled={Boolean(submittingKind)}>
+                {submittingKind === 'addition'
+                  ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Submitting...</>
+                  : 'Submit for review'}
+              </button>
+            </form>
+          )}
+
+          {dashboardModal.type === 'dictionary-dispute' && (
+            <form className="dashboard-modal-form" onSubmit={(event) => submitWord(event, true)}>
+              <label>English word or phrase
+                <input required value={disputeForm.word} onChange={(event) => setFormValue(setDisputeForm, 'word', event.target.value)} />
+              </label>
+              <label>Correct Obolo meaning
+                <input required value={disputeForm.meaning} onChange={(event) => setFormValue(setDisputeForm, 'meaning', event.target.value)} />
+              </label>
+              <label>Why is the current meaning incorrect?
+                <textarea required value={disputeForm.reason} onChange={(event) => setFormValue(setDisputeForm, 'reason', event.target.value)} />
+              </label>
+              <button className="approve-btn" type="submit" disabled={Boolean(submittingKind)}>
+                {submittingKind === 'dispute'
+                  ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Submitting...</>
+                  : 'Submit dispute'}
+              </button>
+            </form>
+          )}
+
+          {dashboardModal.type === 'meaning-request' && (
+            <form className="dashboard-modal-form" onSubmit={submitMeaningRequest}>
+              <p>If a word is missing, request that the community add its meaning.</p>
+              <label>English word or phrase
+                <input required value={meaningRequestForm.word} onChange={(event) => setFormValue(setMeaningRequestForm, 'word', event.target.value)} />
+              </label>
+              <label>Context or notes (optional)
+                <textarea value={meaningRequestForm.reason} onChange={(event) => setFormValue(setMeaningRequestForm, 'reason', event.target.value)} />
+              </label>
+              <button className="approve-btn" type="submit" disabled={Boolean(submittingKind)}>
+                {submittingKind === 'meaning_request'
+                  ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Submitting...</>
+                  : 'Request meaning'}
+              </button>
+            </form>
+          )}
+
+          {dashboardModal.type === 'contribution' && (
+            <div className="dashboard-modal-details">
+              <p><strong>Word:</strong> {dashboardModal.item.english_word}</p>
+              <p><strong>Meaning:</strong> {dashboardModal.item.obolo_meaning || 'Not provided'}</p>
+              <p><strong>Type:</strong> {dashboardModal.item.suggestion_type.replace('_', ' ')}</p>
+              <p><strong>Status:</strong> {dashboardModal.item.status.replace('_', ' ')}</p>
+              {dashboardModal.item.reason && <p><strong>Your note:</strong> {dashboardModal.item.reason}</p>}
+              {dashboardModal.item.admin_note && <p><strong>Admin note:</strong> {dashboardModal.item.admin_note}</p>}
+            </div>
+          )}
+
+          {dashboardModal.type === 'user-dispute' && (
+            <div className="dashboard-modal-details">
+              <p><strong>Original ({dashboardModal.item.source_lang}):</strong> {dashboardModal.item.source_text}</p>
+              <p><strong>Translation ({dashboardModal.item.target_lang}):</strong> {dashboardModal.item.translated_text}</p>
+              <p><strong>Your reason:</strong> {dashboardModal.item.reason}</p>
+              <p><strong>Status:</strong> {dashboardModal.item.status.replace('_', ' ')}</p>
+              {dashboardModal.item.admin_note && <p><strong>Admin response:</strong> {dashboardModal.item.admin_note}</p>}
+            </div>
+          )}
+
+          {dashboardModal.type === 'suggestion' && (
+            <div className="dashboard-modal-details">
+              <p><strong>Submitted by:</strong> {dashboardModal.item.submitted_by}</p>
+              <p><strong>Type:</strong> {dashboardModal.item.suggestion_type.replace('_', ' ')}</p>
+              <p><strong>Word:</strong> {dashboardModal.item.english_word}</p>
+              <p><strong>Suggested meaning:</strong> {dashboardModal.item.obolo_meaning || 'Not provided'}</p>
+              {dashboardModal.item.reason && <p><strong>Reason:</strong> {dashboardModal.item.reason}</p>}
+              {(dashboardModal.item.comments || []).map((comment) => (
+                <p className="dashboard-modal-comment" key={comment.id}>
+                  <strong>{comment.username}:</strong> {comment.comment}
+                </p>
+              ))}
+              <label className="dashboard-modal-label">
+                Corrected meaning
+                <input
+                  value={reviewValues[dashboardModal.item.id]?.meaning ?? dashboardModal.item.obolo_meaning ?? ''}
+                  onChange={(event) => setReviewValues((current) => ({
+                    ...current,
+                    [dashboardModal.item.id]: {
+                      ...(current[dashboardModal.item.id] || {}),
+                      meaning: event.target.value,
+                    },
+                  }))}
+                />
+              </label>
+              <label className="dashboard-modal-label">
+                Admin note
+                <input
+                  value={reviewValues[dashboardModal.item.id]?.note || ''}
+                  onChange={(event) => setReviewValues((current) => ({
+                    ...current,
+                    [dashboardModal.item.id]: {
+                      ...(current[dashboardModal.item.id] || {}),
+                      note: event.target.value,
+                    },
+                  }))}
+                />
+              </label>
+              <div className="dashboard-modal-actions">
+                <button
+                  className="approve-btn"
+                  type="button"
+                  disabled={Boolean(reviewingAction)}
+                  onClick={() => reviewSuggestion(dashboardModal.item, isSuperAdmin ? 'approved' : 'reviewer_approved')}
+                >
+                  {reviewingAction
+                    ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Saving...</>
+                    : isSuperAdmin ? 'Final approve' : 'Send for final approval'}
+                </button>
+                <button
+                  className="reject-btn"
+                  type="button"
+                  disabled={Boolean(reviewingAction)}
+                  onClick={() => reviewSuggestion(dashboardModal.item, 'rejected')}
+                >
+                  Reject
+                </button>
+              </div>
+            </div>
+          )}
+
+          {dashboardModal.type === 'translation-dispute' && (
+            <div className="dashboard-modal-details">
+              <p><strong>Reported by:</strong> {dashboardModal.item.username}</p>
+              <p><strong>Original ({dashboardModal.item.source_lang}):</strong> {dashboardModal.item.source_text}</p>
+              <p><strong>Translation ({dashboardModal.item.target_lang}):</strong> {dashboardModal.item.translated_text}</p>
+              <p><strong>Reason:</strong> {dashboardModal.item.reason}</p>
+              <label className="dashboard-modal-label">
+                Resolution note (visible to the user)
+                <textarea
+                  rows="3"
+                  maxLength={2000}
+                  value={disputeResolutionNotes[dashboardModal.item.id] ?? dashboardModal.item.admin_note ?? ''}
+                  onChange={(event) => setDisputeResolutionNotes((current) => ({
+                    ...current,
+                    [dashboardModal.item.id]: event.target.value,
+                  }))}
+                  placeholder="Explain what was reviewed or changed"
+                />
+              </label>
+              <div className="dashboard-modal-actions">
+                {dashboardModal.item.status === 'pending'
+                  ? (
+                    <>
+                      <button className="approve-btn" type="button" disabled={Boolean(resolvingDispute)} onClick={() => reviewTranslationDispute(dashboardModal.item, 'resolved')}>
+                        {resolvingDispute === `${dashboardModal.item.id}:resolved` ? 'Resolving...' : 'Mark resolved'}
+                      </button>
+                      <button className="reject-btn" type="button" disabled={Boolean(resolvingDispute)} onClick={() => reviewTranslationDispute(dashboardModal.item, 'dismissed')}>
+                        {resolvingDispute === `${dashboardModal.item.id}:dismissed` ? 'Dismissing...' : 'Dismiss'}
+                      </button>
+                    </>
+                  )
+                  : (
+                    <>
+                      <button className="approve-btn" type="button" disabled={Boolean(resolvingDispute)} onClick={() => reviewTranslationDispute(dashboardModal.item, dashboardModal.item.status)}>
+                        {resolvingDispute ? 'Saving...' : 'Update outcome'}
+                      </button>
+                      <button className="clear-filters-btn" type="button" disabled={Boolean(resolvingDispute)} onClick={() => reviewTranslationDispute(dashboardModal.item, 'pending')}>
+                        Reopen
+                      </button>
+                    </>
+                  )}
+              </div>
+            </div>
+          )}
+
+          {dashboardModal.type === 'untranslated-search' && (
+            <div className="dashboard-modal-details">
+              <p><strong>Word or phrase:</strong> {dashboardModal.item.searched_text}</p>
+              <p><strong>Language direction:</strong> {dashboardModal.item.source_lang.toUpperCase()} → {dashboardModal.item.target_lang.toUpperCase()}</p>
+              <p><strong>Searches:</strong> {dashboardModal.item.search_count}</p>
+              <p><strong>Last searched:</strong> {new Date(dashboardModal.item.last_searched_at).toLocaleString()}</p>
+              <p><strong>Status:</strong> {dashboardModal.item.status.replace('_', ' ')}</p>
+              {dashboardModal.item.status === 'pending' && (
+                <form
+                  className="dashboard-modal-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    addTranslationForSearch(dashboardModal.item);
+                  }}
+                >
+                  <label>Translation in {dashboardModal.item.target_lang === 'en' ? 'English' : 'Obolo'}
+                    <input
+                      required
+                      maxLength={300}
+                      value={untranslatedSearchTranslations[dashboardModal.item.id] || ''}
+                      onChange={(event) => setUntranslatedSearchTranslations((current) => ({
+                        ...current,
+                        [dashboardModal.item.id]: event.target.value,
+                      }))}
+                    />
+                  </label>
+                  <button className="approve-btn" type="submit" disabled={Boolean(addingTranslationFor)}>
+                    {addingTranslationFor === dashboardModal.item.id
+                      ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Adding...</>
+                      : isSuperAdmin ? 'Add to dictionary' : 'Send for final approval'}
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
+
+          {dashboardModal.type === 'dictionary-entry' && (
+            <form
+              className="dashboard-modal-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                saveDictionaryMeaning(dashboardModal.item);
+              }}
+            >
+              <label>English word
+                <input required maxLength={300} value={dictionaryWordEdit} onChange={(event) => setDictionaryWordEdit(event.target.value)} />
+              </label>
+              <label>Obolo meaning
+                <input required maxLength={300} value={dictionaryMeaningEdit} onChange={(event) => setDictionaryMeaningEdit(event.target.value)} />
+              </label>
+              <button className="approve-btn" type="submit" disabled={savingDictionaryWord}>
+                {savingDictionaryWord
+                  ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Saving...</>
+                  : 'Save entry'}
+              </button>
+            </form>
+          )}
+
+          {dashboardModal.type === 'create-admin' && (
+            <form className="dashboard-modal-form" onSubmit={createAdmin}>
+              <label>Admin username
+                <input required minLength={3} value={adminForm.username} onChange={(event) => setFormValue(setAdminForm, 'username', event.target.value)} />
+              </label>
+              <label>Temporary password
+                <input required minLength={8} type="password" value={adminForm.password} onChange={(event) => setFormValue(setAdminForm, 'password', event.target.value)} />
+              </label>
+              <button className="approve-btn" type="submit" disabled={creatingAdmin}>
+                {creatingAdmin
+                  ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Creating...</>
+                  : 'Create admin account'}
+              </button>
+            </form>
+          )}
+
+          {dashboardModal.type === 'user-role' && (
+            <div className="dashboard-modal-details">
+              <p><strong>User:</strong> {dashboardModal.item.username}</p>
+              <p>
+                {dashboardModal.item.is_admin
+                  ? 'This will remove administrator access from this account.'
+                  : 'This will grant administrator access to this account.'}
+              </p>
+              <button
+                className={dashboardModal.item.is_admin ? 'reject-btn' : 'approve-btn'}
+                type="button"
+                disabled={updatingUserRole}
+                onClick={() => toggleAdmin(dashboardModal.item)}
+              >
+                {updatingUserRole
+                  ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Updating...</>
+                  : dashboardModal.item.is_admin ? 'Remove admin access' : 'Grant admin access'}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    )}
+    </>
   );
 }
 

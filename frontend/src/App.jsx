@@ -2,6 +2,32 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiRequest } from './api.js';
 import Dashboard from './Dashboard.jsx';
 
+function parseChatTimestamp(timestamp) {
+  if (!timestamp) return null;
+  const timestampWithTimezone = /(?:Z|[+-]\d{2}:\d{2})$/i.test(timestamp)
+    ? timestamp
+    : `${timestamp}Z`;
+  const date = new Date(timestampWithTimezone);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function formatChatTimestamp(timestamp) {
+  const date = parseChatTimestamp(timestamp);
+  if (!date) return 'Time unavailable';
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(date);
+}
+
+function getLocalDateKey(timestamp) {
+  const date = parseChatTimestamp(timestamp);
+  if (!date) return '';
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
 function App() {
   const [token, setToken] = useState(() => localStorage.getItem('obolo_token'));
   const [account, setAccount] = useState(null);
@@ -14,7 +40,7 @@ function App() {
   const [password, setPassword] = useState('');
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [notice, setNotice] = useState(null);
-  const [loadingMessage, setLoadingMessage] = useState('');
+  const [translating, setTranslating] = useState(false);
   const [activeTab, setActiveTab] = useState('text-tab');
   const [sourceLang, setSourceLang] = useState('en');
   const [targetLang, setTargetLang] = useState('obolo');
@@ -26,9 +52,16 @@ function App() {
   const [disputeSubmitting, setDisputeSubmitting] = useState(false);
   const [translationError, setTranslationError] = useState('');
   const [sessions, setSessions] = useState([]);
+  const [sessionSearchInput, setSessionSearchInput] = useState('');
+  const [sessionDateFilter, setSessionDateFilter] = useState('');
   const [activeSessionId, setActiveSessionId] = useState(null);
+  const [expandedSessionId, setExpandedSessionId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [sessionMessagesLoading, setSessionMessagesLoading] = useState(false);
+  const [renamingSessionId, setRenamingSessionId] = useState(null);
+  const [sessionTitleInput, setSessionTitleInput] = useState('');
+  const [savingSessionId, setSavingSessionId] = useState(null);
   const [historyCollapsed, setHistoryCollapsed] = useState(
     () => localStorage.getItem('obolo_history_collapsed') === 'true',
   );
@@ -36,19 +69,12 @@ function App() {
   const [videoBusy, setVideoBusy] = useState(false);
   const voiceInput = useRef(null);
   const videoInput = useRef(null);
+  const activeSessionRef = useRef(null);
+  const sessionLoadRequestRef = useRef(0);
 
   const showNotice = useCallback((message, type = 'info') => {
     setNotice({ message, type });
   }, []);
-
-  async function withLoading(message, action) {
-    setLoadingMessage(message);
-    try {
-      return await action();
-    } finally {
-      setLoadingMessage('');
-    }
-  }
 
   async function loadSessions(currentToken = token) {
     if (!currentToken) return;
@@ -65,18 +91,23 @@ function App() {
 
   async function openSession(sessionId, currentToken = token) {
     if (!currentToken) return;
+    const requestId = ++sessionLoadRequestRef.current;
+    activeSessionRef.current = sessionId;
+    setActiveSessionId(sessionId);
+    setExpandedSessionId(sessionId);
+    setMessages([]);
+    setSessionMessagesLoading(true);
     try {
       const session = await apiRequest(`/api/sessions/${sessionId}`, { token: currentToken });
-      setActiveSessionId(session.id);
+      if (requestId !== sessionLoadRequestRef.current) return;
       setMessages(session.messages);
-      setSessions((current) => [...current].sort((a, b) => {
-        if (a.id === session.id) return -1;
-        if (b.id === session.id) return 1;
-        return 0;
-      }));
+      setSessionMessagesLoading(false);
       await loadSessions(currentToken);
     } catch (error) {
-      showNotice(error.message, 'error');
+      if (requestId === sessionLoadRequestRef.current) {
+        setSessionMessagesLoading(false);
+        showNotice(error.message, 'error');
+      }
     }
   }
 
@@ -85,7 +116,13 @@ function App() {
       setAccount(null);
       setSessions([]);
       setMessages([]);
+      setSessionMessagesLoading(false);
+      sessionLoadRequestRef.current += 1;
+      activeSessionRef.current = null;
       setActiveSessionId(null);
+      setExpandedSessionId(null);
+      setRenamingSessionId(null);
+      setSessionTitleInput('');
       if (['/account', '/dashboard'].includes(window.location.pathname)) {
         window.history.replaceState({}, '', '/');
         setPage('translator');
@@ -162,8 +199,13 @@ function App() {
     localStorage.removeItem('obolo_token');
     setToken(null);
     setAccount(null);
+    sessionLoadRequestRef.current += 1;
+    activeSessionRef.current = null;
     setActiveSessionId(null);
+    setExpandedSessionId(null);
     setMessages([]);
+    setRenamingSessionId(null);
+    setSessionTitleInput('');
     if (page === 'dashboard') navigateTo('translator');
   }
 
@@ -177,48 +219,61 @@ function App() {
 
   async function translate(event) {
     event.preventDefault();
+    if (translating) return;
     if (!sourceText.trim()) {
       setTranslationError('Enter text to translate.');
       return;
     }
     setTranslationError('');
+    setTranslating(true);
     try {
-      await withLoading('Translating...', async () => {
-        let sessionId = activeSessionId;
-        if (token && !sessionId) {
-          const created = await apiRequest('/api/sessions', {
-            token,
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ title: sourceText.slice(0, 45) }),
-          });
-          sessionId = created.id;
-          setActiveSessionId(sessionId);
-        }
-
-        const result = await apiRequest('/api/translate', {
+      let sessionId = activeSessionId;
+      if (token && !sessionId) {
+        const created = await apiRequest('/api/sessions', {
           token,
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text: sourceText,
-            source_lang: sourceLang,
-            target_lang: targetLang,
-            session_id: sessionId,
-          }),
+          body: JSON.stringify({ title: sourceText.slice(0, 45) }),
         });
+        sessionId = created.id;
+        activeSessionRef.current = sessionId;
+        setActiveSessionId(sessionId);
+        setExpandedSessionId(sessionId);
+      }
+
+      const result = await apiRequest('/api/translate', {
+        token,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: sourceText,
+          source_lang: sourceLang,
+          target_lang: targetLang,
+          session_id: sessionId,
+        }),
+      });
+      const resultSessionId = result.session_id || sessionId;
+      if (!token || activeSessionRef.current === resultSessionId) {
         setTranslatedText(result.translation);
         setTranslationResult({
           sourceText,
           translatedText: result.translation,
           sourceLang,
           targetLang,
-          sessionId: result.session_id || sessionId,
+          sessionId: resultSessionId,
         });
-        if (result.session_id && token) await openSession(result.session_id);
-      });
+      }
+      if (resultSessionId && token) {
+        if (activeSessionRef.current === resultSessionId) {
+          await openSession(resultSessionId);
+        } else {
+          await loadSessions();
+        }
+      }
     } catch (error) {
       setTranslationError(error.message);
+    } finally {
+      setTranslating(false);
     }
   }
 
@@ -260,15 +315,27 @@ function App() {
 
   async function createSession() {
     if (!token) return;
+    sessionLoadRequestRef.current += 1;
+    activeSessionRef.current = null;
+    setActiveSessionId(null);
+    setExpandedSessionId(null);
+    setMessages([]);
+    setSessionMessagesLoading(false);
+    setRenamingSessionId(null);
+    setSessionTitleInput('');
     try {
       const session = await apiRequest('/api/sessions', {
         token,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: 'New translation' }),
+        body: JSON.stringify({ title: 'New chat' }),
       });
+      sessionLoadRequestRef.current += 1;
+      activeSessionRef.current = session.id;
       setActiveSessionId(session.id);
+      setExpandedSessionId(session.id);
       setMessages([]);
+      setSessionMessagesLoading(false);
       setSourceText('');
       setTranslatedText('');
       setTranslationResult(null);
@@ -276,6 +343,36 @@ function App() {
       await loadSessions();
     } catch (error) {
       showNotice(error.message, 'error');
+    }
+  }
+
+  async function renameSession(event, session) {
+    event.preventDefault();
+    const title = sessionTitleInput.trim();
+    if (!title) {
+      showNotice('Enter a name for this chat.', 'error');
+      return;
+    }
+    if (savingSessionId !== null) return;
+
+    setSavingSessionId(session.id);
+    try {
+      const updated = await apiRequest(`/api/sessions/${session.id}`, {
+        token,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title }),
+      });
+      setSessions((current) => current.map((item) => (
+        item.id === updated.id ? { ...item, title: updated.title } : item
+      )));
+      setRenamingSessionId(null);
+      setSessionTitleInput('');
+      showNotice('Chat renamed.', 'success');
+    } catch (error) {
+      showNotice(error.message, 'error');
+    } finally {
+      setSavingSessionId(null);
     }
   }
 
@@ -310,6 +407,11 @@ function App() {
 
   const sourceName = sourceLang === 'en' ? 'ENGLISH' : 'OBOLO';
   const targetName = targetLang === 'en' ? 'ENGLISH' : 'OBOLO';
+  const normalizedSessionSearch = sessionSearchInput.trim().toLowerCase();
+  const filteredSessions = sessions.filter((session) => (
+    (!normalizedSessionSearch || (session.title || '').toLowerCase().includes(normalizedSessionSearch))
+    && (!sessionDateFilter || getLocalDateKey(session.updated_at || session.created_at) === sessionDateFilter)
+  ));
 
   return (
     <>
@@ -368,34 +470,151 @@ function App() {
                   <button className="new-session-btn" type="button" onClick={createSession}>
                     <i className="fa-solid fa-plus" /> New chat
                   </button>
-                  <div className="session-list">
-                    {sessions.map((session) => (
+                  <div className="session-filters">
+                    <input
+                      className="session-search-input"
+                      type="search"
+                      value={sessionSearchInput}
+                      onChange={(event) => setSessionSearchInput(event.target.value)}
+                      placeholder="Search chats by name"
+                      aria-label="Search chats by name"
+                    />
+                    <label className="session-date-filter">
+                      <span>Last active</span>
+                      <input
+                        type="date"
+                        value={sessionDateFilter}
+                        onChange={(event) => setSessionDateFilter(event.target.value)}
+                        aria-label="Filter chats by last activity date"
+                      />
+                    </label>
+                    {(sessionSearchInput || sessionDateFilter) && (
                       <button
-                        className={`session-item ${activeSessionId === session.id ? 'active' : ''}`}
-                        key={session.id}
+                        className="session-filter-clear"
                         type="button"
                         onClick={() => {
-                          setTranslationResult(null);
-                          setTranslatedText('');
-                          openSession(session.id);
+                          setSessionSearchInput('');
+                          setSessionDateFilter('');
                         }}
                       >
-                        <span>{session.title}</span><i className="fa-solid fa-chevron-right" />
+                        Clear filters
                       </button>
+                    )}
+                  </div>
+                  <div className="session-list">
+                    {filteredSessions.map((session) => (
+                      <div className={`session-group ${expandedSessionId === session.id ? 'expanded' : ''}`} key={session.id}>
+                        <div className="session-row">
+                          {renamingSessionId === session.id
+                            ? (
+                              <form className="session-rename-form" onSubmit={(event) => renameSession(event, session)}>
+                                <input
+                                  autoFocus
+                                  required
+                                  maxLength={100}
+                                  aria-label={`Rename chat ${session.title}`}
+                                  value={sessionTitleInput}
+                                  onChange={(event) => setSessionTitleInput(event.target.value)}
+                                  disabled={savingSessionId === session.id}
+                                />
+                                <button
+                                  className="session-rename-save"
+                                  type="submit"
+                                  aria-label="Save chat name"
+                                  title="Save"
+                                  disabled={savingSessionId === session.id}
+                                >
+                                  {savingSessionId === session.id
+                                    ? <i className="fa-solid fa-spinner fa-spin" aria-hidden="true" />
+                                    : <i className="fa-solid fa-check" aria-hidden="true" />}
+                                </button>
+                                <button
+                                  className="session-rename-cancel"
+                                  type="button"
+                                  aria-label="Cancel renaming chat"
+                                  title="Cancel"
+                                  disabled={savingSessionId === session.id}
+                                  onClick={() => {
+                                    setRenamingSessionId(null);
+                                    setSessionTitleInput('');
+                                  }}
+                                >
+                                  <i className="fa-solid fa-xmark" aria-hidden="true" />
+                                </button>
+                              </form>
+                            )
+                            : (
+                              <>
+                                <button
+                                  className={`session-item ${activeSessionId === session.id ? 'active' : ''}`}
+                                  type="button"
+                                  aria-expanded={expandedSessionId === session.id}
+                                  onClick={() => {
+                                    if (expandedSessionId === session.id) {
+                                      setExpandedSessionId(null);
+                                      return;
+                                    }
+                                    if (activeSessionId === session.id) {
+                                      setExpandedSessionId(session.id);
+                                      return;
+                                    }
+                                    setTranslationResult(null);
+                                    setTranslatedText('');
+                                    setSourceText('');
+                                    setTranslationError('');
+                                    openSession(session.id);
+                                  }}
+                                >
+                                  <span>{session.title}</span>
+                                  <i
+                                    className={`fa-solid ${expandedSessionId === session.id ? 'fa-chevron-down' : 'fa-chevron-right'}`}
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                                <button
+                                  className="session-rename-trigger"
+                                  type="button"
+                                  aria-label={`Rename chat ${session.title}`}
+                                  title="Rename chat"
+                                  onClick={() => {
+                                    setRenamingSessionId(session.id);
+                                    setSessionTitleInput(session.title);
+                                  }}
+                                >
+                                  <i className="fa-solid fa-pen" aria-hidden="true" />
+                                </button>
+                              </>
+                            )}
+                        </div>
+                        {expandedSessionId === session.id && (
+                          <div className="session-history">
+                            <div className="session-history-heading">
+                              <strong>{messages.length} {messages.length === 1 ? 'message' : 'messages'}</strong>
+                            </div>
+                            <div className="history-list">
+                              {sessionMessagesLoading
+                                ? <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" />Loading messages...</p>
+                                : messages.length
+                                  ? messages.map((message) => (
+                                    <div className="history-item" key={message.id}>
+                                      <time className="history-timestamp" dateTime={message.timestamp || undefined}>
+                                        {formatChatTimestamp(message.timestamp)}
+                                      </time>
+                                      <div className="source">{message.source_text}</div>
+                                      <div className="translated">{message.translated_text}</div>
+                                    </div>
+                                  ))
+                                  : <p className="session-empty">No messages in this chat yet.</p>}
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     ))}
                     {sessionsLoading
                       ? <p className="history-loading"><i className="fa-solid fa-spinner fa-spin" />Loading chats...</p>
-                      : !sessions.length && <p className="session-empty">No chat sessions yet.</p>}
-                  </div>
-                  <div className="history-list">
-                    {messages.length
-                      ? messages.map((message) => (
-                        <div className="history-item" key={message.id}>
-                          <div className="source">{message.source_text}</div>
-                          <div className="translated">{message.translated_text}</div>
-                        </div>
-                      ))
-                      : <p className="session-empty">Select a chat or start a new one.</p>}
+                      : !sessions.length
+                        ? <p className="session-empty">No chat sessions yet.</p>
+                        : !filteredSessions.length && <p className="session-empty">No chats match these filters.</p>}
                   </div>
               </aside>
             )}
@@ -469,8 +688,10 @@ function App() {
                         <textarea id="target-text" value={translatedText} placeholder="Translation will appear here..." readOnly />
                       </div>
                     </div>
-                    <button className="action-btn" type="submit">
-                      Translate Now <i className="fa-solid fa-bolt" />
+                    <button className="action-btn" type="submit" disabled={translating} aria-busy={translating}>
+                      {translating
+                        ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Translating...</>
+                        : <>Translate Now <i className="fa-solid fa-bolt" aria-hidden="true" /></>}
                     </button>
                     {translationResult && (
                       <div className="result-dispute-action">
@@ -641,10 +862,6 @@ function App() {
         </div>
       </div>
 
-      <div className="loading-overlay" aria-live="polite" aria-busy={Boolean(loadingMessage)} hidden={!loadingMessage}>
-        <div className="loader" aria-hidden="true" />
-        <p>{loadingMessage}</p>
-      </div>
     </>
   );
 }
