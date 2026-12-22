@@ -1014,17 +1014,78 @@ textarea:focus {
     font-weight: 600;
 }
 .dashboard-modal-content input,
-.dashboard-modal-content textarea {
+.dashboard-modal-content textarea,
+.dashboard-modal-content select {
     width: 100%;
     margin: 0;
     padding: 0.65rem 0.75rem;
     border: 1px solid var(--border-color);
     border-radius: 8px;
+    background: white;
+    color: var(--text-dark);
     font: inherit;
 }
 .dashboard-modal-content textarea {
     min-height: 90px;
     resize: vertical;
+}
+.dashboard-modal-content .contribution-reason-input {
+    height: 58px;
+    min-height: 58px;
+}
+.contribution-mode-switch {
+    display: inline-flex;
+    justify-self: start;
+    gap: 0.2rem;
+    padding: 0.2rem;
+    border: 1px solid var(--border-color);
+    border-radius: 9px;
+    background: #f7f5f0;
+}
+.contribution-mode-switch button {
+    border: 0;
+    border-radius: 7px;
+    padding: 0.5rem 0.75rem;
+    color: #64727c;
+    background: transparent;
+    cursor: pointer;
+    font: inherit;
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+.contribution-mode-switch button.active {
+    color: white;
+    background: var(--accent-green);
+}
+.contribution-pair-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.8rem;
+}
+.contribution-paste-hint {
+    grid-column: 1 / -1;
+    margin: -0.3rem 0 0;
+    color: #64727c;
+    font-size: 0.8rem;
+    line-height: 1.4;
+}
+.bulk-contribution-fields {
+    display: grid;
+    gap: 0.55rem;
+}
+.bulk-contribution-fields textarea {
+    min-height: 150px;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 0.88rem;
+}
+.bulk-preview-count {
+    margin: 0;
+    color: var(--accent-green);
+    font-size: 0.82rem;
+    font-weight: 600;
+}
+.bulk-preview-count.error {
+    color: #b42318;
 }
 .dashboard-modal-form > button {
     justify-self: start;
@@ -1445,6 +1506,7 @@ textarea:focus {
     .dashboard-analytics-grid { grid-template-columns: 1fr; }
     .dashboard-title,
     .dashboard-section-heading { align-items: flex-start; flex-direction: column; }
+    .contribution-pair-fields { grid-template-columns: 1fr; }
     .dashboard-section { padding: 1rem; }
     .account-tabs { top: 0; gap: 0.25rem; padding: 0.35rem; }
     .account-tab { min-height: 38px; padding: 0.5rem 0.65rem; font-size: 0.88rem; }

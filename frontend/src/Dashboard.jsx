@@ -1,6 +1,33 @@
 import { useEffect, useState } from 'react';
 import { apiRequest } from './api.js';
 
+function parseContributionPair(line) {
+  const value = line.trim();
+  if (!value) return null;
+
+  const delimiter = /(?:\t|=>|->|→|\||;|,)/;
+  const parts = delimiter.test(value)
+    ? value.split(delimiter).map((part) => part.trim())
+    : value.split(/\s+/);
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  return parts;
+}
+
+function parseBulkContribution(text) {
+  const entries = [];
+  const invalidLines = [];
+  text.split(/\r?\n/).forEach((line, index) => {
+    if (!line.trim()) return;
+    const pair = parseContributionPair(line);
+    if (!pair) {
+      invalidLines.push(index + 1);
+      return;
+    }
+    entries.push(pair);
+  });
+  return { entries, invalidLines };
+}
+
 const emptyStats = {
   translation_count: 0,
   contribution_counts: {
@@ -71,6 +98,9 @@ function Dashboard({ token, account, onNotice }) {
   const [contributionSearch, setContributionSearch] = useState('');
   const [contributionSearchInput, setContributionSearchInput] = useState('');
   const [submissionForm, setSubmissionForm] = useState({ word: '', meaning: '', reason: '' });
+  const [submissionDirection, setSubmissionDirection] = useState('en-obolo');
+  const [submissionMode, setSubmissionMode] = useState('single');
+  const [bulkContributionText, setBulkContributionText] = useState('');
   const [disputeForm, setDisputeForm] = useState({ word: '', meaning: '', reason: '' });
   const [meaningRequestForm, setMeaningRequestForm] = useState({ word: '', reason: '' });
   const [adminForm, setAdminForm] = useState({ username: '', password: '' });
@@ -283,27 +313,82 @@ function Dashboard({ token, account, onNotice }) {
     }
   }
 
+  function handleContributionPaste(event) {
+    const pastedText = event.clipboardData.getData('text');
+    if (pastedText.includes('\n')) {
+      event.preventDefault();
+      setSubmissionMode('bulk');
+      setBulkContributionText(pastedText.trim());
+      return;
+    }
+
+    const pair = parseContributionPair(pastedText);
+    if (!pair) return;
+    event.preventDefault();
+    const [first, second] = pair;
+    setSubmissionForm((current) => ({
+      ...current,
+      word: submissionDirection === 'en-obolo' ? first : second,
+      meaning: submissionDirection === 'en-obolo' ? second : first,
+    }));
+  }
+
   async function submitWord(event, isDispute) {
     event.preventDefault();
     if (submittingKind) return;
     const form = isDispute ? disputeForm : submissionForm;
-    const payload = isDispute
-      ? { english_word: form.word, suggested_meaning: form.meaning, reason: form.reason }
-      : { english_word: form.word, obolo_meaning: form.meaning, reason: form.reason };
+    let payload;
+    let endpoint = isDispute ? '/api/dictionary/disputes' : '/api/dictionary/suggestions';
+    if (isDispute) {
+      payload = { english_word: form.word, suggested_meaning: form.meaning, reason: form.reason };
+    } else if (submissionMode === 'bulk') {
+      const { entries, invalidLines } = parseBulkContribution(bulkContributionText);
+      if (invalidLines.length) {
+        onNotice(`Check line${invalidLines.length === 1 ? '' : 's'} ${invalidLines.join(', ')}. Use one pair per line, separated by a tab, comma, arrow, or pipe.`, 'error');
+        return;
+      }
+      if (!entries.length) {
+        onNotice('Paste at least one English–Obolo word pair.', 'error');
+        return;
+      }
+      if (entries.length > 100) {
+        onNotice('Submit no more than 100 word pairs at a time.', 'error');
+        return;
+      }
+      endpoint = '/api/dictionary/suggestions/bulk';
+      payload = {
+        entries: entries.map(([first, second]) => ({
+          english_word: submissionDirection === 'en-obolo' ? first : second,
+          obolo_meaning: submissionDirection === 'en-obolo' ? second : first,
+          reason: form.reason,
+        })),
+      };
+    } else {
+      payload = { english_word: form.word, obolo_meaning: form.meaning, reason: form.reason };
+    }
 
     setSubmittingKind(isDispute ? 'dispute' : 'addition');
     try {
-      await apiRequest(isDispute ? '/api/dictionary/disputes' : '/api/dictionary/suggestions', {
+      const result = await apiRequest(endpoint, {
         token,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
       if (isDispute) setDisputeForm({ word: '', meaning: '', reason: '' });
-      else setSubmissionForm({ word: '', meaning: '', reason: '' });
+      else {
+        setSubmissionForm({ word: '', meaning: '', reason: '' });
+        setBulkContributionText('');
+        setSubmissionMode('single');
+      }
       await refreshPersonal();
       setDashboardModal(null);
-      onNotice('Submitted successfully. You can track its status below.', 'success');
+      onNotice(
+        result.count
+          ? `${result.count} word pairs submitted for review. You can track their status below.`
+          : 'Submitted successfully. You can track its status below.',
+        'success',
+      );
     } catch (error) {
       onNotice(error.message, 'error');
     } finally {
@@ -549,6 +634,7 @@ function Dashboard({ token, account, onNotice }) {
       ? ['pending', 'reviewer_approved'].includes(item.status)
       : item.status === 'pending'
   ));
+  const parsedBulkContributions = parseBulkContribution(bulkContributionText);
   const maxTranslations = Math.max(
     1,
     ...(analytics?.timeline || []).map((item) => item.translations),
@@ -676,7 +762,7 @@ function Dashboard({ token, account, onNotice }) {
         <h2>Contribute to the dictionary</h2>
         <div className="dashboard-action-buttons">
           <button type="button" className="approve-btn" onClick={() => openDashboardModal('add-word')}>
-            Add a word
+            Contribute words
           </button>
           <button type="button" className="clear-filters-btn" onClick={() => openDashboardModal('dictionary-dispute')}>
             Dispute a meaning
@@ -1148,7 +1234,7 @@ function Dashboard({ token, account, onNotice }) {
           </button>
           <h2 id="dashboard-modal-title">
             {{
-              'add-word': 'Add a dictionary word',
+              'add-word': 'Contribute word pairs',
               'dictionary-dispute': 'Dispute a dictionary meaning',
               'meaning-request': 'Request a word meaning',
               contribution: 'Contribution details',
@@ -1169,19 +1255,96 @@ function Dashboard({ token, account, onNotice }) {
 
           {dashboardModal.type === 'add-word' && (
             <form className="dashboard-modal-form" onSubmit={(event) => submitWord(event, false)}>
-              <label>English word or phrase
-                <input required value={submissionForm.word} onChange={(event) => setFormValue(setSubmissionForm, 'word', event.target.value)} />
+              <label>Contribution direction
+                <select value={submissionDirection} onChange={(event) => setSubmissionDirection(event.target.value)}>
+                  <option value="en-obolo">English → Obolo</option>
+                  <option value="obolo-en">Obolo → English</option>
+                </select>
               </label>
-              <label>Obolo meaning
-                <input required value={submissionForm.meaning} onChange={(event) => setFormValue(setSubmissionForm, 'meaning', event.target.value)} />
-              </label>
+              <div className="contribution-mode-switch" role="group" aria-label="Contribution size">
+                <button
+                  type="button"
+                  className={submissionMode === 'single' ? 'active' : ''}
+                  onClick={() => setSubmissionMode('single')}
+                >
+                  One pair
+                </button>
+                <button
+                  type="button"
+                  className={submissionMode === 'bulk' ? 'active' : ''}
+                  onClick={() => setSubmissionMode('bulk')}
+                >
+                  Bulk paste
+                </button>
+              </div>
+              {submissionMode === 'single'
+                ? (
+                  <div className="contribution-pair-fields">
+                    <label>English word or phrase
+                      <input
+                        required
+                        value={submissionForm.word}
+                        onChange={(event) => setFormValue(setSubmissionForm, 'word', event.target.value)}
+                        onPaste={handleContributionPaste}
+                        placeholder="English"
+                      />
+                    </label>
+                    <label>Obolo word or meaning
+                      <input
+                        required
+                        value={submissionForm.meaning}
+                        onChange={(event) => setFormValue(setSubmissionForm, 'meaning', event.target.value)}
+                        onPaste={handleContributionPaste}
+                        placeholder="Obolo"
+                      />
+                    </label>
+                    <p className="contribution-paste-hint">
+                      Paste the source first, following the direction above, separated by a tab, comma, arrow, or pipe. You can paste into either field; two single words also auto-fill.
+                    </p>
+                  </div>
+                )
+                : (
+                  <div className="bulk-contribution-fields">
+                    <label>Word pairs (one pair per line)
+                      <textarea
+                        required
+                        rows={7}
+                        value={bulkContributionText}
+                        onChange={(event) => setBulkContributionText(event.target.value)}
+                        placeholder={submissionDirection === 'en-obolo'
+                          ? 'English → Obolo\nhello, owele\nthank you | oniro'
+                          : 'Obolo → English\nowele, hello\noniro | thank you'}
+                      />
+                    </label>
+                    <p className="contribution-paste-hint">
+                      Enter the selected direction’s source first, then its translation. Separate pairs with a tab, comma, arrow, or pipe. You can also use two single words per line. Up to 100 pairs per submission.
+                    </p>
+                    {(parsedBulkContributions.entries.length > 0 || parsedBulkContributions.invalidLines.length > 0) && (
+                      <p className={parsedBulkContributions.invalidLines.length ? 'bulk-preview-count error' : 'bulk-preview-count'}>
+                        {parsedBulkContributions.entries.length} pair{parsedBulkContributions.entries.length === 1 ? '' : 's'} ready
+                        {parsedBulkContributions.invalidLines.length
+                          ? ` · Invalid line${parsedBulkContributions.invalidLines.length === 1 ? '' : 's'}: ${parsedBulkContributions.invalidLines.join(', ')}`
+                          : ''}
+                      </p>
+                    )}
+                  </div>
+                )}
               <label>Reason or source (optional)
-                <textarea value={submissionForm.reason} onChange={(event) => setFormValue(setSubmissionForm, 'reason', event.target.value)} />
+                <textarea
+                  className="contribution-reason-input"
+                  rows={2}
+                  value={submissionForm.reason}
+                  onChange={(event) => setFormValue(setSubmissionForm, 'reason', event.target.value)}
+                />
               </label>
               <button className="approve-btn" type="submit" disabled={Boolean(submittingKind)}>
                 {submittingKind === 'addition'
                   ? <><i className="fa-solid fa-spinner fa-spin" aria-hidden="true" /> Submitting...</>
-                  : 'Submit for review'}
+                  : submissionMode === 'bulk'
+                    ? parsedBulkContributions.entries.length
+                      ? `Submit ${parsedBulkContributions.entries.length} pair${parsedBulkContributions.entries.length === 1 ? '' : 's'} for review`
+                      : 'Submit for review'
+                    : 'Submit for review'}
               </button>
             </form>
           )}

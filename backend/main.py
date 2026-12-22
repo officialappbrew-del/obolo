@@ -327,6 +327,9 @@ class DictionarySubmission(BaseModel):
     obolo_meaning: str
     reason: Optional[str] = None
 
+class BulkDictionarySubmission(BaseModel):
+    entries: list[DictionarySubmission]
+
 class DictionaryMeaningRequest(BaseModel):
     english_word: str
     reason: Optional[str] = None
@@ -1019,6 +1022,61 @@ def submit_dictionary_word(
     db.commit()
     db.refresh(suggestion)
     return {"id": suggestion.id, "status": suggestion.status, "message": "Word submitted for review."}
+
+@app.post("/api/dictionary/suggestions/bulk")
+def submit_dictionary_words_bulk(
+    submission: BulkDictionarySubmission,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if not submission.entries:
+        raise HTTPException(status_code=400, detail="Add at least one word pair.")
+    if len(submission.entries) > 100:
+        raise HTTPException(status_code=400, detail="Submit no more than 100 word pairs at a time.")
+
+    normalized_entries = []
+    seen_words = set()
+    for index, item in enumerate(submission.entries, start=1):
+        english_word = normalize_dictionary_key(item.english_word)
+        obolo_meaning = item.obolo_meaning.strip()
+        if not english_word or not obolo_meaning:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Word pair {index} must include both an English word and an Obolo meaning.",
+            )
+        if len(english_word) > 300 or len(obolo_meaning) > 300:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Words and meanings must be 300 characters or fewer (pair {index}).",
+            )
+        if english_word in seen_words:
+            raise HTTPException(
+                status_code=400,
+                detail=f"The English word “{english_word}” appears more than once in this batch.",
+            )
+        seen_words.add(english_word)
+        normalized_entries.append(
+            (english_word, obolo_meaning, item.reason.strip() if item.reason else None)
+        )
+
+    suggestions = [
+        DictionarySuggestion(
+            submitted_by=current_user.id,
+            suggestion_type="addition",
+            english_word=english_word,
+            obolo_meaning=obolo_meaning,
+            reason=reason,
+            status="pending",
+        )
+        for english_word, obolo_meaning, reason in normalized_entries
+    ]
+    db.add_all(suggestions)
+    db.commit()
+    return {
+        "count": len(suggestions),
+        "status": "pending",
+        "message": f"{len(suggestions)} word pairs submitted for review.",
+    }
 
 @app.post("/api/dictionary/requests")
 def request_dictionary_meaning(
