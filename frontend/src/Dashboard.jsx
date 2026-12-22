@@ -9,8 +9,8 @@ function parseContributionPair(line) {
   const parts = delimiter.test(value)
     ? value.split(delimiter).map((part) => part.trim())
     : value.split(/\s+/);
-  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
-  return parts;
+  if ((parts.length !== 2 && parts.length !== 3) || !parts[0] || !parts[1]) return null;
+  return [parts[0], parts[1], parts[2] || ''];
 }
 
 function parseBulkContribution(text) {
@@ -80,6 +80,7 @@ function Dashboard({ token, account, onNotice }) {
   const [dictionaryRevision, setDictionaryRevision] = useState(0);
   const [dictionaryWordEdit, setDictionaryWordEdit] = useState('');
   const [dictionaryMeaningEdit, setDictionaryMeaningEdit] = useState('');
+  const [dictionaryContextEdit, setDictionaryContextEdit] = useState('');
   const [loading, setLoading] = useState(true);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [untranslatedSearchesLoading, setUntranslatedSearchesLoading] = useState(false);
@@ -97,7 +98,7 @@ function Dashboard({ token, account, onNotice }) {
   const [contributionType, setContributionType] = useState('all');
   const [contributionSearch, setContributionSearch] = useState('');
   const [contributionSearchInput, setContributionSearchInput] = useState('');
-  const [submissionForm, setSubmissionForm] = useState({ word: '', meaning: '', reason: '' });
+  const [submissionForm, setSubmissionForm] = useState({ word: '', meaning: '', contextNote: '', reason: '' });
   const [submissionDirection, setSubmissionDirection] = useState('en-obolo');
   const [submissionMode, setSubmissionMode] = useState('single');
   const [bulkContributionText, setBulkContributionText] = useState('');
@@ -325,11 +326,12 @@ function Dashboard({ token, account, onNotice }) {
     const pair = parseContributionPair(pastedText);
     if (!pair) return;
     event.preventDefault();
-    const [first, second] = pair;
+    const [first, second, contextNote] = pair;
     setSubmissionForm((current) => ({
       ...current,
       word: submissionDirection === 'en-obolo' ? first : second,
       meaning: submissionDirection === 'en-obolo' ? second : first,
+      contextNote,
     }));
   }
 
@@ -357,14 +359,20 @@ function Dashboard({ token, account, onNotice }) {
       }
       endpoint = '/api/dictionary/suggestions/bulk';
       payload = {
-        entries: entries.map(([first, second]) => ({
+        entries: entries.map(([first, second, contextNote]) => ({
           english_word: submissionDirection === 'en-obolo' ? first : second,
           obolo_meaning: submissionDirection === 'en-obolo' ? second : first,
+          context_note: contextNote,
           reason: form.reason,
         })),
       };
     } else {
-      payload = { english_word: form.word, obolo_meaning: form.meaning, reason: form.reason };
+      payload = {
+        english_word: form.word,
+        obolo_meaning: form.meaning,
+        context_note: form.contextNote,
+        reason: form.reason,
+      };
     }
 
     setSubmittingKind(isDispute ? 'dispute' : 'addition');
@@ -377,7 +385,7 @@ function Dashboard({ token, account, onNotice }) {
       });
       if (isDispute) setDisputeForm({ word: '', meaning: '', reason: '' });
       else {
-        setSubmissionForm({ word: '', meaning: '', reason: '' });
+        setSubmissionForm({ word: '', meaning: '', contextNote: '', reason: '' });
         setBulkContributionText('');
         setSubmissionMode('single');
       }
@@ -409,6 +417,9 @@ function Dashboard({ token, account, onNotice }) {
         body: JSON.stringify({
           status,
           corrected_meaning: status === 'approved' ? values.meaning || item.obolo_meaning : null,
+          corrected_context_note: status === 'approved'
+            ? values.contextNote ?? item.context_note ?? ''
+            : null,
           admin_note: values.note || null,
         }),
       });
@@ -557,7 +568,7 @@ function Dashboard({ token, account, onNotice }) {
     }
     setSavingDictionaryWord(true);
     try {
-      const savedEntry = await apiRequest('/api/admin/dictionary/entries', {
+      await apiRequest('/api/admin/dictionary/entries', {
         token,
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -565,25 +576,13 @@ function Dashboard({ token, account, onNotice }) {
           original_english_word: item.english_word,
           english_word: word,
           obolo_meaning: meaning,
+          context_note: dictionaryContextEdit,
+          sense_id: item.sense_id,
         }),
       });
       setDictionaryWordEdit('');
       setDictionaryMeaningEdit('');
-      setDictionaryEntries((current) => current
-        .filter((entry) => (
-          entry.english_word === item.english_word
-          || entry.english_word !== savedEntry.english_word
-        ))
-        .map((entry) => (
-          entry.english_word === item.english_word
-            ? {
-              ...entry,
-              english_word: savedEntry.english_word,
-              obolo_meaning: meaning,
-              source: 'approved',
-            }
-            : entry
-        )));
+      setDictionaryContextEdit('');
       setDictionaryRevision((revision) => revision + 1);
       setDashboardModal(null);
       onNotice('Dictionary entry updated.', 'success');
@@ -1116,13 +1115,14 @@ function Dashboard({ token, account, onNotice }) {
                 <div className="dashboard-table-wrap">
                   <table className="dashboard-table">
                     <thead>
-                      <tr><th>Word</th><th>Obolo meaning</th><th>Source</th><th /></tr>
+                      <tr><th>Word</th><th>Obolo meaning</th><th>Context</th><th>Source</th><th /></tr>
                     </thead>
                     <tbody>
                       {dictionaryEntries.map((item) => (
-                        <tr key={item.english_word}>
+                        <tr key={`${item.english_word}:${item.sense_id || item.source}`}>
                           <td className="table-truncate" title={item.english_word}>{item.english_word}</td>
                           <td className="table-truncate" title={item.obolo_meaning}>{item.obolo_meaning}</td>
+                          <td className="table-truncate" title={item.context_note || ''}>{item.context_note || '—'}</td>
                           <td>
                             <span className={`dictionary-source-badge ${item.source}`}>
                               {item.source === 'approved' ? 'Approved' : 'Built-in'}
@@ -1135,6 +1135,7 @@ function Dashboard({ token, account, onNotice }) {
                               onClick={() => {
                                 setDictionaryWordEdit(item.english_word);
                                 setDictionaryMeaningEdit(item.obolo_meaning);
+                                setDictionaryContextEdit(item.context_note || '');
                                 openDashboardModal('dictionary-entry', item);
                               }}
                             >
@@ -1261,6 +1262,7 @@ function Dashboard({ token, account, onNotice }) {
                   <option value="obolo-en">Obolo → English</option>
                 </select>
               </label>
+              <p className="contribution-sense-help">You can add several meanings for the same word. Each meaning is reviewed separately.</p>
               <div className="contribution-mode-switch" role="group" aria-label="Contribution size">
                 <button
                   type="button"
@@ -1299,7 +1301,7 @@ function Dashboard({ token, account, onNotice }) {
                       />
                     </label>
                     <p className="contribution-paste-hint">
-                      Paste the source first, following the direction above, separated by a tab, comma, arrow, or pipe. You can paste into either field; two single words also auto-fill.
+                      Paste the source first, following the direction above, separated by a tab, comma, arrow, or pipe. Add an optional context after a third separator. You can paste into either field.
                     </p>
                   </div>
                 )
@@ -1311,13 +1313,11 @@ function Dashboard({ token, account, onNotice }) {
                         rows={7}
                         value={bulkContributionText}
                         onChange={(event) => setBulkContributionText(event.target.value)}
-                        placeholder={submissionDirection === 'en-obolo'
-                          ? 'English → Obolo\nhello, owele\nthank you | oniro'
-                          : 'Obolo → English\nowele, hello\noniro | thank you'}
+                        placeholder={'word | meaning | context\nsame word | another meaning | context'}
                       />
                     </label>
                     <p className="contribution-paste-hint">
-                      Enter the selected direction’s source first, then its translation. Separate pairs with a tab, comma, arrow, or pipe. You can also use two single words per line. Up to 100 pairs per submission.
+                      Enter source, meaning, and optional context separated by tabs, commas, arrows, or pipes. You may repeat a word to submit different meanings. Up to 100 pairs per submission.
                     </p>
                     {(parsedBulkContributions.entries.length > 0 || parsedBulkContributions.invalidLines.length > 0) && (
                       <p className={parsedBulkContributions.invalidLines.length ? 'bulk-preview-count error' : 'bulk-preview-count'}>
@@ -1329,6 +1329,16 @@ function Dashboard({ token, account, onNotice }) {
                     )}
                   </div>
                 )}
+              {submissionMode === 'single' && (
+                <label>Context for this meaning (optional)
+                  <input
+                    maxLength={500}
+                    value={submissionForm.contextNote}
+                    onChange={(event) => setFormValue(setSubmissionForm, 'contextNote', event.target.value)}
+                    placeholder="For example: illumination, not heavy"
+                  />
+                </label>
+              )}
               <label>Reason or source (optional)
                 <textarea
                   className="contribution-reason-input"
@@ -1389,6 +1399,7 @@ function Dashboard({ token, account, onNotice }) {
             <div className="dashboard-modal-details">
               <p><strong>Word:</strong> {dashboardModal.item.english_word}</p>
               <p><strong>Meaning:</strong> {dashboardModal.item.obolo_meaning || 'Not provided'}</p>
+              {dashboardModal.item.context_note && <p><strong>Meaning context:</strong> {dashboardModal.item.context_note}</p>}
               <p><strong>Type:</strong> {dashboardModal.item.suggestion_type.replace('_', ' ')}</p>
               <p><strong>Status:</strong> {dashboardModal.item.status.replace('_', ' ')}</p>
               {dashboardModal.item.reason && <p><strong>Your note:</strong> {dashboardModal.item.reason}</p>}
@@ -1412,6 +1423,7 @@ function Dashboard({ token, account, onNotice }) {
               <p><strong>Type:</strong> {dashboardModal.item.suggestion_type.replace('_', ' ')}</p>
               <p><strong>Word:</strong> {dashboardModal.item.english_word}</p>
               <p><strong>Suggested meaning:</strong> {dashboardModal.item.obolo_meaning || 'Not provided'}</p>
+              {dashboardModal.item.context_note && <p><strong>Meaning context:</strong> {dashboardModal.item.context_note}</p>}
               {dashboardModal.item.reason && <p><strong>Reason:</strong> {dashboardModal.item.reason}</p>}
               {(dashboardModal.item.comments || []).map((comment) => (
                 <p className="dashboard-modal-comment" key={comment.id}>
@@ -1429,6 +1441,21 @@ function Dashboard({ token, account, onNotice }) {
                       meaning: event.target.value,
                     },
                   }))}
+                />
+              </label>
+              <label className="dashboard-modal-label">
+                Meaning context (optional)
+                <input
+                  maxLength={500}
+                  value={reviewValues[dashboardModal.item.id]?.contextNote ?? dashboardModal.item.context_note ?? ''}
+                  onChange={(event) => setReviewValues((current) => ({
+                    ...current,
+                    [dashboardModal.item.id]: {
+                      ...(current[dashboardModal.item.id] || {}),
+                      contextNote: event.target.value,
+                    },
+                  }))}
+                  placeholder="For example: illumination, not heavy"
                 />
               </label>
               <label className="dashboard-modal-label">
@@ -1561,6 +1588,9 @@ function Dashboard({ token, account, onNotice }) {
               </label>
               <label>Obolo meaning
                 <input required maxLength={300} value={dictionaryMeaningEdit} onChange={(event) => setDictionaryMeaningEdit(event.target.value)} />
+              </label>
+              <label>Context note (optional)
+                <input maxLength={500} value={dictionaryContextEdit} onChange={(event) => setDictionaryContextEdit(event.target.value)} />
               </label>
               <button className="approve-btn" type="submit" disabled={savingDictionaryWord}>
                 {savingDictionaryWord

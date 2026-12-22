@@ -174,7 +174,7 @@ header {
     font-size: 0.9rem;
 }
 .history-item .source { color: #7f8c8d; font-style: italic; }
-.history-item .translated { font-weight: bold; margin-top: 5px; }
+.history-item .translated { font-weight: bold; margin-top: 5px; white-space: pre-line; }
 .new-session-btn {
     width: 100%;
     border: none;
@@ -666,6 +666,9 @@ textarea:focus {
 .disputed-result p + p {
     margin-top: 0.5rem;
 }
+.disputed-result p {
+    white-space: pre-line;
+}
 
 /* Modal */
 .modal {
@@ -1067,6 +1070,12 @@ textarea:focus {
     margin: -0.3rem 0 0;
     color: #64727c;
     font-size: 0.8rem;
+    line-height: 1.4;
+}
+.contribution-sense-help {
+    margin: -0.35rem 0 0;
+    color: #64727c;
+    font-size: 0.82rem;
     line-height: 1.4;
 }
 .bulk-contribution-fields {

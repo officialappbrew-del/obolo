@@ -97,6 +97,7 @@ class DictionarySuggestion(Base):
     suggestion_type = Column(String)
     english_word = Column(String)
     obolo_meaning = Column(String)
+    context_note = Column(Text)
     reason = Column(Text)
     status = Column(String, default="pending")
     admin_note = Column(Text)
@@ -108,6 +109,17 @@ class ApprovedDictionaryEntry(Base):
     english_word = Column(String, primary_key=True)
     obolo_meaning = Column(Text, nullable=False)
     normalized_obolo_meaning = Column(String, index=True, nullable=False)
+    context_note = Column(Text)
+    is_active = Column(Boolean, default=True, nullable=False)
+    updated_at = Column(String, default=lambda: datetime.utcnow().isoformat())
+
+class ApprovedDictionarySense(Base):
+    __tablename__ = "approved_dictionary_senses"
+    id = Column(Integer, primary_key=True, index=True)
+    english_word = Column(String, index=True, nullable=False)
+    obolo_meaning = Column(Text, nullable=False)
+    normalized_obolo_meaning = Column(String, index=True, nullable=False)
+    context_note = Column(Text)
     is_active = Column(Boolean, default=True, nullable=False)
     updated_at = Column(String, default=lambda: datetime.utcnow().isoformat())
 
@@ -192,6 +204,20 @@ def ensure_schema():
                 connection.exec_driver_sql(
                     "ALTER TABLE approved_dictionary_entries "
                     f"ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT {default_value}"
+                )
+            if "context_note" not in approved_entry_columns:
+                connection.exec_driver_sql(
+                    "ALTER TABLE approved_dictionary_entries ADD COLUMN context_note TEXT"
+                )
+
+        if "dictionary_suggestions" in tables:
+            suggestion_columns = {
+                column["name"]
+                for column in inspector.get_columns("dictionary_suggestions")
+            }
+            if "context_note" not in suggestion_columns:
+                connection.exec_driver_sql(
+                    "ALTER TABLE dictionary_suggestions ADD COLUMN context_note TEXT"
                 )
 
 ensure_schema()
@@ -325,6 +351,7 @@ class TranslationDisputeReview(BaseModel):
 class DictionarySubmission(BaseModel):
     english_word: str
     obolo_meaning: str
+    context_note: Optional[str] = None
     reason: Optional[str] = None
 
 class BulkDictionarySubmission(BaseModel):
@@ -341,6 +368,8 @@ class DictionaryEntryEdit(BaseModel):
     original_english_word: str
     english_word: str
     obolo_meaning: str
+    context_note: Optional[str] = None
+    sense_id: Optional[int] = None
 
 class DictionaryDispute(BaseModel):
     english_word: str
@@ -365,6 +394,7 @@ class ReviewSuggestion(BaseModel):
     status: str
     admin_note: Optional[str] = None
     corrected_meaning: Optional[str] = None
+    corrected_context_note: Optional[str] = None
 
 # Global variables for model and dictionary
 model = None
@@ -469,26 +499,98 @@ def english_dictionary_candidates(text):
 
     return list(dict.fromkeys(candidate for candidate in candidates if candidate))
 
+def bundled_dictionary_senses(english_word):
+    value = dictionary.get(english_word)
+    if isinstance(value, str):
+        values = [value]
+    elif isinstance(value, list):
+        values = value
+    else:
+        values = []
+
+    senses = []
+    for item in values:
+        if isinstance(item, str):
+            meaning = item.strip()
+            context_note = None
+        elif isinstance(item, dict):
+            meaning = str(item.get("obolo_meaning", item.get("meaning", ""))).strip()
+            context_note = item.get("context_note")
+            context_note = context_note.strip() if isinstance(context_note, str) else None
+        else:
+            continue
+        if meaning:
+            senses.append({
+                "english_word": english_word,
+                "obolo_meaning": meaning,
+                "normalized_obolo_meaning": normalize_dictionary_key(meaning),
+                "context_note": context_note or None,
+                "source": "dictionary",
+                "sense_id": None,
+            })
+    return senses
+
+def get_dictionary_entries_for_words(english_words, db: Session):
+    words = set(english_words)
+    entries = {
+        word: senses
+        for word in words
+        if (senses := bundled_dictionary_senses(word))
+    }
+
+    word_list = list(words)
+    for offset in range(0, len(word_list), 400):
+        word_chunk = word_list[offset:offset + 400]
+        for entry in db.query(ApprovedDictionaryEntry).filter(
+            ApprovedDictionaryEntry.english_word.in_(word_chunk)
+        ).all():
+            if not entry.is_active:
+                entries.pop(entry.english_word, None)
+                continue
+            entries[entry.english_word] = [{
+                "english_word": entry.english_word,
+                "obolo_meaning": entry.obolo_meaning,
+                "normalized_obolo_meaning": entry.normalized_obolo_meaning,
+                "context_note": entry.context_note,
+                "source": "approved",
+                "sense_id": None,
+            }]
+
+        senses = db.query(ApprovedDictionarySense).filter(
+            ApprovedDictionarySense.english_word.in_(word_chunk),
+            ApprovedDictionarySense.is_active.is_(True),
+        ).order_by(ApprovedDictionarySense.id.asc()).all()
+        for sense in senses:
+            entries.setdefault(sense.english_word, []).append({
+                "english_word": sense.english_word,
+                "obolo_meaning": sense.obolo_meaning,
+                "normalized_obolo_meaning": sense.normalized_obolo_meaning,
+                "context_note": sense.context_note,
+                "source": "approved",
+                "sense_id": sense.id,
+            })
+    return entries
+
 def find_english_dictionary_entry(text, db):
     candidates = english_dictionary_candidates(text)
-    approved_entries = {
-        entry.english_word: entry
-        for entry in db.query(ApprovedDictionaryEntry).filter(
-            ApprovedDictionaryEntry.english_word.in_(candidates)
-        ).all()
-    }
+    entries = get_dictionary_entries_for_words(candidates, db)
     for candidate in candidates:
-        approved_entry = approved_entries.get(candidate)
-        if approved_entry:
-            if candidate == candidates[0] and not approved_entry.is_active:
-                return None, None, None
-            if approved_entry.is_active:
-                return approved_entry.obolo_meaning, candidate, "approved"
-            continue
-        dictionary_translation = dictionary.get(candidate)
-        if dictionary_translation:
-            return dictionary_translation, candidate, "dictionary"
-    return None, None, None
+        if candidate in entries:
+            senses = entries[candidate]
+            return senses, candidate, senses[0]["source"]
+    return [], None, None
+
+def format_dictionary_senses(senses):
+    if len(senses) == 1:
+        sense = senses[0]
+        if sense["context_note"]:
+            return f'{sense["obolo_meaning"]} (context: {sense["context_note"]})'
+        return sense["obolo_meaning"]
+    return "\n".join(
+        f'{index}. {sense["obolo_meaning"]}'
+        + (f' (context: {sense["context_note"]})' if sense["context_note"] else "")
+        for index, sense in enumerate(senses, start=1)
+    )
 
 def record_untranslated_search(
     db: Session,
@@ -912,9 +1014,9 @@ async def translate(
     # English to Obolo
     if req.source_lang == "en" and req.target_lang == "obolo":
         text_lower = normalize_dictionary_key(req.text)
-        dictionary_translation, matched_word, match_source = find_english_dictionary_entry(text_lower, db)
-        translation = dictionary_translation or "We don't have this translation yet, but we've added it to our review list."
-        translation_found = bool(dictionary_translation)
+        dictionary_senses, matched_word, match_source = find_english_dictionary_entry(text_lower, db)
+        translation = format_dictionary_senses(dictionary_senses) or "We don't have this translation yet, but we've added it to our review list."
+        translation_found = bool(dictionary_senses)
         if match_source == "dictionary":
             logger.info("Dictionary hit: %s (matched %s)", text_lower, matched_word)
         elif match_source == "approved":
@@ -924,34 +1026,19 @@ async def translate(
 
     # Obolo to English
     elif req.source_lang == "obolo" and req.target_lang == "en":
-        reverse_dict = {
-            normalize_dictionary_key(value): key
-            for key, value in dictionary.items()
-        }
         text_lower = normalize_dictionary_key(req.text)
-        dictionary_translation = reverse_dict.get(text_lower)
-        if dictionary_translation:
-            word_override = db.query(ApprovedDictionaryEntry).filter(
-                ApprovedDictionaryEntry.english_word == dictionary_translation
-            ).first()
-            if (
-                word_override
-                and (
-                    not word_override.is_active
-                    or word_override.normalized_obolo_meaning != text_lower
-                )
-            ):
-                dictionary_translation = None
-        approved_entry = db.query(ApprovedDictionaryEntry).filter(
-            ApprovedDictionaryEntry.normalized_obolo_meaning == text_lower,
-            ApprovedDictionaryEntry.is_active.is_(True),
-        ).order_by(ApprovedDictionaryEntry.english_word.asc()).first()
-        translation = (
-            approved_entry.english_word
-            if approved_entry
-            else dictionary_translation or "We don't have this translation yet, but we've added it to our review list."
-        )
-        translation_found = bool(approved_entry or dictionary_translation)
+        dictionary_entries = get_effective_dictionary_entries(db)
+        reverse_matches = set()
+        for english_word, senses in dictionary_entries.items():
+            for sense in senses:
+                if sense["normalized_obolo_meaning"] != text_lower:
+                    continue
+                english_sense = english_word
+                if sense["context_note"]:
+                    english_sense += f' (context: {sense["context_note"]})'
+                reverse_matches.add(english_sense)
+        translation = "\n".join(sorted(reverse_matches)) or "We don't have this translation yet, but we've added it to our review list."
+        translation_found = bool(reverse_matches)
 
     else:
         raise HTTPException(status_code=400, detail="Unsupported language pair.")
@@ -1102,35 +1189,49 @@ def review_translation_dispute(
     }
 
 # --- COMMUNITY DICTIONARY CONTRIBUTIONS ---
-def find_existing_dictionary_contributions(english_words, db: Session):
-    candidates_by_word = {
-        word: english_dictionary_candidates(word)
-        for word in english_words
-    }
+def find_duplicate_dictionary_contributions(submissions, db: Session):
+    candidates_by_submission = [
+        english_dictionary_candidates(english_word)
+        for english_word, _, _ in submissions
+    ]
     all_candidates = {
         candidate
-        for candidates in candidates_by_word.values()
+        for candidates in candidates_by_submission
         for candidate in candidates
     }
-    dictionary_entries = get_effective_dictionary_entries(db)
-    pending_words = {
-        suggestion.english_word
-        for suggestion in db.query(DictionarySuggestion).filter(
-            DictionarySuggestion.english_word.in_(all_candidates),
-            DictionarySuggestion.status.in_(("pending", "reviewer_approved")),
-        ).all()
-    }
+    load_dictionary()
+    dictionary_entries = get_dictionary_entries_for_words(all_candidates, db)
+    pending_suggestions = {}
+    for suggestion in db.query(DictionarySuggestion).filter(
+        DictionarySuggestion.english_word.in_(all_candidates),
+        DictionarySuggestion.status.in_(("pending", "reviewer_approved")),
+    ).all():
+        pending_suggestions.setdefault(suggestion.english_word, []).append(suggestion)
 
-    matches = {}
-    for word, candidates in candidates_by_word.items():
+    duplicates = []
+    for index, (english_word, obolo_meaning, context_note) in enumerate(submissions):
+        normalized_meaning = normalize_dictionary_key(obolo_meaning)
+        normalized_context = normalize_dictionary_key(context_note or "")
+        candidates = candidates_by_submission[index]
         for candidate in candidates:
-            if candidate in dictionary_entries:
-                matches[word] = ("dictionary", candidate)
+            is_exact_word = candidate == english_word
+            senses = dictionary_entries.get(candidate, [])
+            pending = pending_suggestions.get(candidate, [])
+            exact_duplicate = any(
+                sense["normalized_obolo_meaning"] == normalized_meaning
+                and normalize_dictionary_key(sense["context_note"] or "") == normalized_context
+                for sense in senses
+            ) or any(
+                normalize_dictionary_key(suggestion.obolo_meaning or "") == normalized_meaning
+                and normalize_dictionary_key(suggestion.context_note or "") == normalized_context
+                for suggestion in pending
+            )
+            if exact_duplicate or (not is_exact_word and (senses or pending)):
+                duplicates.append((english_word, obolo_meaning, candidate))
                 break
-            if candidate in pending_words:
-                matches[word] = ("pending", candidate)
+            if is_exact_word and (senses or pending):
                 break
-    return matches
+    return duplicates
 
 @app.post("/api/dictionary/suggestions")
 def submit_dictionary_word(
@@ -1140,20 +1241,21 @@ def submit_dictionary_word(
 ):
     english_word = normalize_dictionary_key(submission.english_word)
     obolo_meaning = submission.obolo_meaning.strip()
+    context_note = submission.context_note.strip() if submission.context_note else None
     if not english_word or not obolo_meaning:
         raise HTTPException(status_code=400, detail="English word and Obolo meaning are required.")
+    if len(english_word) > 300 or len(obolo_meaning) > 300 or len(context_note or "") > 500:
+        raise HTTPException(status_code=400, detail="Words and meanings must be 300 characters or fewer and context notes 500 characters or fewer.")
 
-    existing = find_existing_dictionary_contributions([english_word], db).get(english_word)
+    existing = find_duplicate_dictionary_contributions(
+        [(english_word, obolo_meaning, context_note)],
+        db,
+    )
     if existing:
-        kind, matched_word = existing
-        if kind == "dictionary":
-            raise HTTPException(
-                status_code=409,
-                detail=f"“{english_word}” already exists in the dictionary as “{matched_word}”. Use the dispute form to suggest a correction.",
-            )
+        _, _, matched_word = existing[0]
         raise HTTPException(
             status_code=409,
-            detail=f"“{english_word}” has already been submitted as “{matched_word}” and is awaiting review.",
+            detail=f"“{english_word}” already has this meaning in the dictionary or an awaiting submission (matched “{matched_word}”). Add a different meaning or context note.",
         )
 
     suggestion = DictionarySuggestion(
@@ -1161,6 +1263,7 @@ def submit_dictionary_word(
         suggestion_type="addition",
         english_word=english_word,
         obolo_meaning=obolo_meaning,
+        context_note=context_note,
         reason=submission.reason.strip() if submission.reason else None,
         status="pending",
     )
@@ -1181,42 +1284,49 @@ def submit_dictionary_words_bulk(
         raise HTTPException(status_code=400, detail="Submit no more than 100 word pairs at a time.")
 
     normalized_entries = []
-    seen_words = set()
+    seen_senses = set()
     for index, item in enumerate(submission.entries, start=1):
         english_word = normalize_dictionary_key(item.english_word)
         obolo_meaning = item.obolo_meaning.strip()
+        context_note = item.context_note.strip() if item.context_note else None
         if not english_word or not obolo_meaning:
             raise HTTPException(
                 status_code=400,
                 detail=f"Word pair {index} must include both an English word and an Obolo meaning.",
             )
-        if len(english_word) > 300 or len(obolo_meaning) > 300:
+        if len(english_word) > 300 or len(obolo_meaning) > 300 or len(context_note or "") > 500:
             raise HTTPException(
                 status_code=400,
-                detail=f"Words and meanings must be 300 characters or fewer (pair {index}).",
+                detail=f"Words and meanings must be 300 characters or fewer and context notes 500 characters or fewer (pair {index}).",
             )
-        if english_word in seen_words:
+        normalized_sense = (
+            english_word,
+            normalize_dictionary_key(obolo_meaning),
+            normalize_dictionary_key(context_note or ""),
+        )
+        if normalized_sense in seen_senses:
             raise HTTPException(
                 status_code=400,
-                detail=f"The English word “{english_word}” appears more than once in this batch.",
+                detail=f"The same meaning for “{english_word}” appears more than once in this batch.",
             )
-        seen_words.add(english_word)
+        seen_senses.add(normalized_sense)
         normalized_entries.append(
-            (english_word, obolo_meaning, item.reason.strip() if item.reason else None)
+            (english_word, obolo_meaning, context_note, item.reason.strip() if item.reason else None)
         )
 
-    existing_matches = find_existing_dictionary_contributions(
-        [english_word for english_word, _, _ in normalized_entries],
+    existing_matches = find_duplicate_dictionary_contributions(
+        [(english_word, obolo_meaning, context_note)
+         for english_word, obolo_meaning, context_note, _ in normalized_entries],
         db,
     )
     if existing_matches:
         existing_terms = [
-            f"“{english_word}” ({'already in the dictionary' if kind == 'dictionary' else 'awaiting review'} as “{matched_word}”)"
-            for english_word, (kind, matched_word) in existing_matches.items()
+            f"“{english_word}” with meaning “{obolo_meaning}” (matches “{matched_word}”)"
+            for english_word, obolo_meaning, matched_word in existing_matches
         ]
         raise HTTPException(
             status_code=409,
-            detail=f"Some entries already exist or are awaiting review: {', '.join(existing_terms)}. Remove them from the batch before submitting.",
+            detail=f"These senses already exist or are awaiting review: {', '.join(existing_terms)}. Remove them from the batch before submitting.",
         )
 
     suggestions = [
@@ -1225,10 +1335,11 @@ def submit_dictionary_words_bulk(
             suggestion_type="addition",
             english_word=english_word,
             obolo_meaning=obolo_meaning,
+            context_note=context_note,
             reason=reason,
             status="pending",
         )
-        for english_word, obolo_meaning, reason in normalized_entries
+        for english_word, obolo_meaning, context_note, reason in normalized_entries
     ]
     db.add_all(suggestions)
     db.commit()
@@ -1249,7 +1360,7 @@ def request_dictionary_meaning(
         raise HTTPException(status_code=400, detail="Enter the English word or phrase you are looking for.")
 
     load_dictionary()
-    if english_word in dictionary:
+    if find_english_dictionary_entry(english_word, db)[0]:
         raise HTTPException(
             status_code=409,
             detail="This word is already in the dictionary. Use the dispute form to suggest a correction.",
@@ -1290,6 +1401,7 @@ def list_dictionary_suggestions(
             "suggestion_type": item.suggestion_type,
             "english_word": item.english_word,
             "obolo_meaning": item.obolo_meaning,
+            "context_note": item.context_note,
             "reason": item.reason,
             "status": item.status,
             "admin_note": item.admin_note,
@@ -1376,22 +1488,79 @@ def review_dictionary_suggestion(
         corrected_meaning = review.corrected_meaning.strip() if review.corrected_meaning else suggestion.obolo_meaning.strip()
         if not corrected_meaning:
             raise HTTPException(status_code=400, detail="A corrected Obolo meaning is required.")
+        corrected_context_note = (
+            review.corrected_context_note.strip()
+            if review.corrected_context_note is not None
+            else (suggestion.context_note or "").strip()
+        ) or None
+        if len(corrected_context_note or "") > 500:
+            raise HTTPException(status_code=400, detail="Context notes must be 500 characters or fewer.")
         english_word = normalize_dictionary_key(suggestion.english_word)
         approved_entry = db.query(ApprovedDictionaryEntry).filter(
             ApprovedDictionaryEntry.english_word == english_word
         ).first()
-        if approved_entry:
+        now = datetime.utcnow().isoformat()
+        existing_senses = get_dictionary_entries_for_words([english_word], db).get(english_word, [])
+        if (
+            suggestion.suggestion_type == "dispute"
+            and review.corrected_context_note is None
+            and not suggestion.context_note
+        ):
+            primary_sense = next(
+                (sense for sense in existing_senses if sense["sense_id"] is None),
+                None,
+            )
+            if primary_sense:
+                corrected_context_note = primary_sense["context_note"]
+        normalized_meaning = normalize_dictionary_key(corrected_meaning)
+        normalized_context = normalize_dictionary_key(corrected_context_note or "")
+        if suggestion.suggestion_type == "dispute":
+            if approved_entry:
+                approved_entry.obolo_meaning = corrected_meaning
+                approved_entry.normalized_obolo_meaning = normalized_meaning
+                approved_entry.context_note = corrected_context_note
+                approved_entry.is_active = True
+                approved_entry.updated_at = now
+            else:
+                db.add(ApprovedDictionaryEntry(
+                    english_word=english_word,
+                    obolo_meaning=corrected_meaning,
+                    normalized_obolo_meaning=normalized_meaning,
+                    context_note=corrected_context_note,
+                    updated_at=now,
+                ))
+        elif any(
+            sense["normalized_obolo_meaning"] == normalized_meaning
+            and normalize_dictionary_key(sense["context_note"] or "") == normalized_context
+            for sense in existing_senses
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="This word already has that meaning and context. Reject the duplicate submission instead.",
+            )
+        elif existing_senses:
+            db.add(ApprovedDictionarySense(
+                english_word=english_word,
+                obolo_meaning=corrected_meaning,
+                normalized_obolo_meaning=normalized_meaning,
+                context_note=corrected_context_note,
+                updated_at=now,
+            ))
+        elif approved_entry:
             approved_entry.obolo_meaning = corrected_meaning
-            approved_entry.normalized_obolo_meaning = normalize_dictionary_key(corrected_meaning)
+            approved_entry.normalized_obolo_meaning = normalized_meaning
+            approved_entry.context_note = corrected_context_note
             approved_entry.is_active = True
-            approved_entry.updated_at = datetime.utcnow().isoformat()
+            approved_entry.updated_at = now
         else:
             db.add(ApprovedDictionaryEntry(
                 english_word=english_word,
                 obolo_meaning=corrected_meaning,
-                normalized_obolo_meaning=normalize_dictionary_key(corrected_meaning),
-                updated_at=datetime.utcnow().isoformat(),
+                normalized_obolo_meaning=normalized_meaning,
+                context_note=corrected_context_note,
+                updated_at=now,
             ))
+        suggestion.context_note = corrected_context_note
 
     suggestion.status = status
     suggestion.admin_note = review.admin_note.strip() if review.admin_note else None
@@ -1401,26 +1570,14 @@ def review_dictionary_suggestion(
 
 def get_effective_dictionary_entries(db: Session):
     load_dictionary()
-    entries = {
-        word: {
-            "english_word": word,
-            "obolo_meaning": meaning,
-            "source": "dictionary",
-        }
-        for word, meaning in dictionary.items()
-    }
-    for entry in db.query(ApprovedDictionaryEntry).order_by(
-        ApprovedDictionaryEntry.english_word.asc()
-    ).all():
-        if not entry.is_active:
-            entries.pop(entry.english_word, None)
-            continue
-        entries[entry.english_word] = {
-            "english_word": entry.english_word,
-            "obolo_meaning": entry.obolo_meaning,
-            "source": "approved",
-        }
-    return entries
+    words = set(dictionary)
+    words.update(
+        word for (word,) in db.query(ApprovedDictionaryEntry.english_word).all()
+    )
+    words.update(
+        word for (word,) in db.query(ApprovedDictionarySense.english_word).all()
+    )
+    return get_dictionary_entries_for_words(words, db)
 
 @app.get("/api/admin/dictionary/export")
 def export_dictionary_entries(
@@ -1429,8 +1586,14 @@ def export_dictionary_entries(
 ):
     entries = get_effective_dictionary_entries(db)
     return {
-        entry["english_word"]: entry["obolo_meaning"]
-        for entry in sorted(entries.values(), key=lambda item: item["english_word"])
+        english_word: [
+            {
+                "obolo_meaning": sense["obolo_meaning"],
+                "context_note": sense["context_note"],
+            }
+            for sense in senses
+        ]
+        for english_word, senses in sorted(entries.items())
     }
 
 @app.get("/api/admin/dictionary/entries")
@@ -1451,13 +1614,15 @@ def list_dictionary_entries(
 
     entries = get_effective_dictionary_entries(db)
     matching_entries = [
-        entry
-        for entry in entries.values()
+        sense
+        for senses in entries.values()
+        for sense in senses
         if not search
-        or search in entry["english_word"].casefold()
-        or search in entry["obolo_meaning"].casefold()
+        or search in sense["english_word"].casefold()
+        or search in sense["obolo_meaning"].casefold()
+        or search in (sense["context_note"] or "").casefold()
     ]
-    matching_entries.sort(key=lambda entry: entry["english_word"])
+    matching_entries.sort(key=lambda entry: (entry["english_word"], entry["obolo_meaning"]))
     total_items = len(matching_entries)
     start = (page - 1) * page_size
     return {
@@ -1470,6 +1635,28 @@ def list_dictionary_entries(
         },
     }
 
+def update_approved_suggestion_records(
+    db: Session,
+    original_english_word: str,
+    original_meaning: str,
+    original_context_note: Optional[str],
+    english_word: str,
+    obolo_meaning: str,
+    context_note: Optional[str],
+):
+    suggestions = db.query(DictionarySuggestion).filter(
+        DictionarySuggestion.english_word == original_english_word,
+        DictionarySuggestion.obolo_meaning == original_meaning,
+        DictionarySuggestion.status == "approved",
+    ).all()
+    original_context = normalize_dictionary_key(original_context_note or "")
+    for suggestion in suggestions:
+        if normalize_dictionary_key(suggestion.context_note or "") != original_context:
+            continue
+        suggestion.english_word = english_word
+        suggestion.obolo_meaning = obolo_meaning
+        suggestion.context_note = context_note
+
 @app.put("/api/admin/dictionary/entries")
 def edit_dictionary_entry(
     input: DictionaryEntryEdit,
@@ -1479,27 +1666,90 @@ def edit_dictionary_entry(
     original_english_word = normalize_dictionary_key(input.original_english_word)
     english_word = normalize_dictionary_key(input.english_word)
     obolo_meaning = input.obolo_meaning.strip()
+    context_note = input.context_note.strip() if input.context_note else None
     if not original_english_word or not english_word or not obolo_meaning:
         raise HTTPException(status_code=400, detail="English word and Obolo meaning are required.")
     if (
         len(original_english_word) > 300
         or len(english_word) > 300
         or len(obolo_meaning) > 300
+        or len(context_note or "") > 500
     ):
-        raise HTTPException(status_code=400, detail="Word and meaning must be 300 characters or fewer.")
+        raise HTTPException(status_code=400, detail="Words and meanings must be 300 characters or fewer and context notes 500 characters or fewer.")
 
     load_dictionary()
     now = datetime.utcnow().isoformat()
+    normalized_meaning = normalize_dictionary_key(obolo_meaning)
+    normalized_context = normalize_dictionary_key(context_note or "")
+
+    if input.sense_id is not None:
+        sense = db.query(ApprovedDictionarySense).filter(
+            ApprovedDictionarySense.id == input.sense_id,
+            ApprovedDictionarySense.english_word == original_english_word,
+            ApprovedDictionarySense.is_active.is_(True),
+        ).first()
+        if not sense:
+            raise HTTPException(status_code=404, detail="Dictionary meaning not found.")
+        target_senses = get_dictionary_entries_for_words([english_word], db).get(english_word, [])
+        if any(
+            target_sense["normalized_obolo_meaning"] == normalized_meaning
+            and normalize_dictionary_key(target_sense["context_note"] or "") == normalized_context
+            and target_sense["sense_id"] != sense.id
+            for target_sense in target_senses
+        ):
+            raise HTTPException(status_code=409, detail="This word already has that meaning and context.")
+        original_sense_meaning = sense.obolo_meaning
+        original_sense_context = sense.context_note
+        sense.english_word = english_word
+        sense.obolo_meaning = obolo_meaning
+        sense.normalized_obolo_meaning = normalized_meaning
+        sense.context_note = context_note
+        sense.updated_at = now
+        update_approved_suggestion_records(
+            db,
+            original_english_word,
+            original_sense_meaning,
+            original_sense_context,
+            english_word,
+            obolo_meaning,
+            context_note,
+        )
+        db.commit()
+        return {
+            "english_word": english_word,
+            "obolo_meaning": obolo_meaning,
+            "context_note": context_note,
+            "sense_id": sense.id,
+            "message": "Dictionary meaning updated.",
+        }
+
+    original_senses = get_dictionary_entries_for_words([original_english_word], db).get(original_english_word, [])
+    original_primary = next((sense for sense in original_senses if sense["sense_id"] is None), None)
+    if not original_primary:
+        raise HTTPException(status_code=404, detail="Dictionary entry not found.")
+
+    target_senses = get_dictionary_entries_for_words([english_word], db).get(english_word, [])
+    if original_english_word != english_word and target_senses:
+        raise HTTPException(
+            status_code=409,
+            detail="That word already has dictionary meanings. Add a separate meaning instead of renaming this entry to it.",
+        )
+    if any(
+        target_sense["normalized_obolo_meaning"] == normalized_meaning
+        and normalize_dictionary_key(target_sense["context_note"] or "") == normalized_context
+        and not (
+            original_english_word == english_word
+            and target_sense["sense_id"] is None
+        )
+        for target_sense in target_senses
+    ):
+        raise HTTPException(status_code=409, detail="This word already has that meaning and context.")
+
     original_entry = db.query(ApprovedDictionaryEntry).filter(
         ApprovedDictionaryEntry.english_word == original_english_word
     ).first()
-    original_meaning = (
-        original_entry.obolo_meaning
-        if original_entry and original_entry.is_active
-        else dictionary.get(original_english_word)
-    )
-    if not original_meaning:
-        raise HTTPException(status_code=404, detail="Dictionary entry not found.")
+    original_meaning = original_primary["obolo_meaning"]
+    original_context = original_primary["context_note"]
 
     if original_english_word != english_word:
         if original_entry:
@@ -1510,6 +1760,7 @@ def edit_dictionary_entry(
                 english_word=original_english_word,
                 obolo_meaning=original_meaning,
                 normalized_obolo_meaning=normalize_dictionary_key(original_meaning),
+                context_note=original_context,
                 is_active=False,
                 updated_at=now,
             ))
@@ -1519,31 +1770,34 @@ def edit_dictionary_entry(
     ).first()
     if entry:
         entry.obolo_meaning = obolo_meaning
-        entry.normalized_obolo_meaning = normalize_dictionary_key(obolo_meaning)
+        entry.normalized_obolo_meaning = normalized_meaning
+        entry.context_note = context_note
         entry.is_active = True
         entry.updated_at = now
     else:
         db.add(ApprovedDictionaryEntry(
             english_word=english_word,
             obolo_meaning=obolo_meaning,
-            normalized_obolo_meaning=normalize_dictionary_key(obolo_meaning),
+            normalized_obolo_meaning=normalized_meaning,
+            context_note=context_note,
             is_active=True,
             updated_at=now,
         ))
-    db.query(DictionarySuggestion).filter(
-        DictionarySuggestion.english_word == original_english_word,
-        DictionarySuggestion.status == "approved",
-    ).update(
-        {
-            DictionarySuggestion.english_word: english_word,
-            DictionarySuggestion.obolo_meaning: obolo_meaning,
-        },
-        synchronize_session=False,
+    update_approved_suggestion_records(
+        db,
+        original_english_word,
+        original_meaning,
+        original_context,
+        english_word,
+        obolo_meaning,
+        context_note,
     )
     db.commit()
     return {
         "english_word": english_word,
         "obolo_meaning": obolo_meaning,
+        "context_note": context_note,
+        "sense_id": None,
         "message": "Dictionary entry updated.",
     }
 
