@@ -416,8 +416,13 @@ function Dashboard({ token, account, onNotice }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           status,
-          corrected_meaning: status === 'approved' ? values.meaning || item.obolo_meaning : null,
-          corrected_context_note: status === 'approved'
+          corrected_english_word: item.suggestion_type === 'addition' && status !== 'rejected'
+            ? values.englishWord ?? item.english_word
+            : null,
+          corrected_meaning: status !== 'rejected'
+            ? values.meaning ?? item.obolo_meaning
+            : null,
+          corrected_context_note: item.suggestion_type === 'addition' && status !== 'rejected'
             ? values.contextNote ?? item.context_note ?? ''
             : null,
           admin_note: values.note || null,
@@ -479,6 +484,20 @@ function Dashboard({ token, account, onNotice }) {
     } finally {
       setAddingTranslationFor(null);
     }
+  }
+
+  function swapSuggestionWordPair(item) {
+    setReviewValues((current) => {
+      const values = current[item.id] || {};
+      return {
+        ...current,
+        [item.id]: {
+          ...values,
+          englishWord: values.meaning ?? item.obolo_meaning ?? '',
+          meaning: values.englishWord ?? item.english_word,
+        },
+      };
+    });
   }
 
   async function reviewTranslationDispute(item, status) {
@@ -1430,8 +1449,35 @@ function Dashboard({ token, account, onNotice }) {
                   <strong>{comment.username}:</strong> {comment.comment}
                 </p>
               ))}
+              {dashboardModal.item.suggestion_type === 'addition' && (
+                <>
+                  <button
+                    className="suggestion-swap-btn"
+                    type="button"
+                    disabled={Boolean(reviewingAction)}
+                    onClick={() => swapSuggestionWordPair(dashboardModal.item)}
+                  >
+                    <i className="fa-solid fa-arrow-right-arrow-left" aria-hidden="true" />
+                    Swap English ↔ Obolo
+                  </button>
+                  <label className="dashboard-modal-label">
+                    Corrected English word
+                    <input
+                      maxLength={300}
+                      value={reviewValues[dashboardModal.item.id]?.englishWord ?? dashboardModal.item.english_word}
+                      onChange={(event) => setReviewValues((current) => ({
+                        ...current,
+                        [dashboardModal.item.id]: {
+                          ...(current[dashboardModal.item.id] || {}),
+                          englishWord: event.target.value,
+                        },
+                      }))}
+                    />
+                  </label>
+                </>
+              )}
               <label className="dashboard-modal-label">
-                Corrected meaning
+                {dashboardModal.item.suggestion_type === 'addition' ? 'Obolo meaning' : 'Corrected meaning'}
                 <input
                   value={reviewValues[dashboardModal.item.id]?.meaning ?? dashboardModal.item.obolo_meaning ?? ''}
                   onChange={(event) => setReviewValues((current) => ({
@@ -1443,21 +1489,23 @@ function Dashboard({ token, account, onNotice }) {
                   }))}
                 />
               </label>
-              <label className="dashboard-modal-label">
-                Meaning context (optional)
-                <input
-                  maxLength={500}
-                  value={reviewValues[dashboardModal.item.id]?.contextNote ?? dashboardModal.item.context_note ?? ''}
-                  onChange={(event) => setReviewValues((current) => ({
-                    ...current,
-                    [dashboardModal.item.id]: {
-                      ...(current[dashboardModal.item.id] || {}),
-                      contextNote: event.target.value,
-                    },
-                  }))}
-                  placeholder="For example: illumination, not heavy"
-                />
-              </label>
+              {dashboardModal.item.suggestion_type === 'addition' && (
+                <label className="dashboard-modal-label">
+                  Meaning context (optional)
+                  <input
+                    maxLength={500}
+                    value={reviewValues[dashboardModal.item.id]?.contextNote ?? dashboardModal.item.context_note ?? ''}
+                    onChange={(event) => setReviewValues((current) => ({
+                      ...current,
+                      [dashboardModal.item.id]: {
+                        ...(current[dashboardModal.item.id] || {}),
+                        contextNote: event.target.value,
+                      },
+                    }))}
+                    placeholder="For example: illumination, not heavy"
+                  />
+                </label>
+              )}
               <label className="dashboard-modal-label">
                 Admin note
                 <input

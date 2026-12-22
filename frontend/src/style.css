@@ -1124,6 +1124,28 @@ textarea:focus {
 .dashboard-modal-label textarea {
     font-weight: 400;
 }
+.suggestion-swap-btn {
+    display: inline-flex;
+    justify-self: start;
+    align-items: center;
+    gap: 0.45rem;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 0.55rem 0.75rem;
+    color: var(--accent-green);
+    background: white;
+    cursor: pointer;
+    font: inherit;
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+.suggestion-swap-btn:hover {
+    background: #edf5f0;
+}
+.suggestion-swap-btn:disabled {
+    opacity: 0.6;
+    cursor: wait;
+}
 .dashboard-modal-comment {
     padding: 0.55rem 0.65rem;
     border-radius: 7px;

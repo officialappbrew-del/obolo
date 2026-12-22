@@ -393,6 +393,7 @@ class CreateAdminInput(BaseModel):
 class ReviewSuggestion(BaseModel):
     status: str
     admin_note: Optional[str] = None
+    corrected_english_word: Optional[str] = None
     corrected_meaning: Optional[str] = None
     corrected_context_note: Optional[str] = None
 
@@ -1482,12 +1483,54 @@ def review_dictionary_suggestion(
     if status == "reviewer_approved" and not admin.is_super_admin and not admin.is_admin:
         raise HTTPException(status_code=403, detail="Administrator access required.")
 
+    if status == "reviewer_approved":
+        corrected_english_word = normalize_dictionary_key(
+            review.corrected_english_word
+            if review.corrected_english_word is not None
+            else suggestion.english_word
+        )
+        corrected_meaning = (
+            review.corrected_meaning.strip()
+            if review.corrected_meaning is not None
+            else (suggestion.obolo_meaning or "").strip()
+        )
+        corrected_context_note = (
+            review.corrected_context_note.strip()
+            if review.corrected_context_note is not None
+            else (suggestion.context_note or "").strip()
+        ) or None
+        if (
+            not corrected_english_word
+            or (
+                suggestion.suggestion_type != "meaning_request"
+                and not corrected_meaning
+            )
+        ):
+            raise HTTPException(status_code=400, detail="English word and Obolo meaning are required.")
+        if (
+            len(corrected_english_word) > 300
+            or len(corrected_meaning) > 300
+            or len(corrected_context_note or "") > 500
+        ):
+            raise HTTPException(status_code=400, detail="Words and meanings must be 300 characters or fewer and context notes 500 characters or fewer.")
+        suggestion.english_word = corrected_english_word
+        if corrected_meaning:
+            suggestion.obolo_meaning = corrected_meaning
+        suggestion.context_note = corrected_context_note
+
     if status == "approved":
         if not admin.is_super_admin:
             raise HTTPException(status_code=403, detail="Only the super admin can give final approval.")
         corrected_meaning = review.corrected_meaning.strip() if review.corrected_meaning else suggestion.obolo_meaning.strip()
         if not corrected_meaning:
             raise HTTPException(status_code=400, detail="A corrected Obolo meaning is required.")
+        english_word = normalize_dictionary_key(
+            review.corrected_english_word
+            if review.corrected_english_word is not None
+            else suggestion.english_word
+        )
+        if not english_word or len(english_word) > 300 or len(corrected_meaning) > 300:
+            raise HTTPException(status_code=400, detail="Words and meanings must be 300 characters or fewer.")
         corrected_context_note = (
             review.corrected_context_note.strip()
             if review.corrected_context_note is not None
@@ -1495,7 +1538,6 @@ def review_dictionary_suggestion(
         ) or None
         if len(corrected_context_note or "") > 500:
             raise HTTPException(status_code=400, detail="Context notes must be 500 characters or fewer.")
-        english_word = normalize_dictionary_key(suggestion.english_word)
         approved_entry = db.query(ApprovedDictionaryEntry).filter(
             ApprovedDictionaryEntry.english_word == english_word
         ).first()
@@ -1561,6 +1603,8 @@ def review_dictionary_suggestion(
                 updated_at=now,
             ))
         suggestion.context_note = corrected_context_note
+        suggestion.english_word = english_word
+        suggestion.obolo_meaning = corrected_meaning
 
     suggestion.status = status
     suggestion.admin_note = review.admin_note.strip() if review.admin_note else None
