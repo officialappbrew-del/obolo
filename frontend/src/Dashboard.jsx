@@ -1280,22 +1280,22 @@ function Dashboard({ token, account, onNotice }) {
               {submissionMode === 'single'
                 ? (
                   <div className="contribution-pair-fields">
-                    <label>English word or phrase
+                    <label>{submissionDirection === 'en-obolo' ? 'English word or phrase' : 'Obolo word or phrase'}
                       <input
                         required
                         value={submissionForm.word}
                         onChange={(event) => setFormValue(setSubmissionForm, 'word', event.target.value)}
                         onPaste={handleContributionPaste}
-                        placeholder="English"
+                        placeholder={submissionDirection === 'en-obolo' ? 'English' : 'Obolo'}
                       />
                     </label>
-                    <label>Obolo word or meaning
+                    <label>{submissionDirection === 'en-obolo' ? 'Obolo meaning' : 'English meaning'}
                       <input
                         required
                         value={submissionForm.meaning}
                         onChange={(event) => setFormValue(setSubmissionForm, 'meaning', event.target.value)}
                         onPaste={handleContributionPaste}
-                        placeholder="Obolo"
+                        placeholder={submissionDirection === 'en-obolo' ? 'Obolo' : 'English'}
                       />
                     </label>
                     <p className="contribution-paste-hint">
