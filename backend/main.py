@@ -376,6 +376,120 @@ model_lock = Lock()
 def normalize_dictionary_key(text):
     return re.sub(r"\s+", " ", text.strip().lower())
 
+IRREGULAR_ENGLISH_FORMS = {
+    "children": "child",
+    "feet": "foot",
+    "geese": "goose",
+    "knives": "knife",
+    "leaves": "leaf",
+    "lives": "life",
+    "men": "man",
+    "mice": "mouse",
+    "people": "person",
+    "teeth": "tooth",
+    "thieves": "thief",
+    "wives": "wife",
+    "women": "woman",
+    "wolves": "wolf",
+    "went": "go",
+    "gone": "go",
+    "did": "do",
+    "done": "do",
+    "was": "be",
+    "were": "be",
+    "is": "be",
+    "are": "be",
+    "am": "be",
+    "been": "be",
+    "has": "have",
+    "had": "have",
+    "better": "good",
+    "best": "good",
+    "worse": "bad",
+    "worst": "bad",
+}
+
+UNINFLECTED_ENGLISH_WORDS = {"news", "series", "species", "physics", "economics"}
+
+def english_dictionary_candidates(text):
+    normalized_text = normalize_dictionary_key(text)
+    candidates = [normalized_text]
+    if not re.fullmatch(r"[a-z]+", normalized_text):
+        return candidates
+    if normalized_text in UNINFLECTED_ENGLISH_WORDS:
+        return candidates
+
+    irregular_form = IRREGULAR_ENGLISH_FORMS.get(normalized_text)
+    if irregular_form:
+        candidates.append(irregular_form)
+
+    if normalized_text.endswith("ies") and len(normalized_text) > 3:
+        candidates.append(normalized_text[:-3] + "y")
+    if normalized_text.endswith(("ches", "shes", "xes", "zes", "sses")):
+        candidates.append(normalized_text[:-2])
+    elif normalized_text.endswith("oes"):
+        candidates.extend((normalized_text[:-2], normalized_text[:-1]))
+    elif normalized_text.endswith("ves"):
+        candidates.extend((normalized_text[:-3] + "f", normalized_text[:-3] + "fe"))
+    elif normalized_text.endswith("ses"):
+        candidates.extend((normalized_text[:-1], normalized_text[:-2]))
+    elif normalized_text.endswith("s") and not normalized_text.endswith("ss"):
+        candidates.append(normalized_text[:-1])
+
+    if normalized_text.endswith("ied") and len(normalized_text) > 3:
+        candidates.append(normalized_text[:-3] + "y")
+    if normalized_text.endswith("ed") and len(normalized_text) > 3:
+        stem = normalized_text[:-2]
+        candidates.extend((stem, normalized_text[:-1]))
+        if len(stem) > 2 and stem[-1] == stem[-2]:
+            candidates.append(stem[:-1])
+
+    if normalized_text.endswith("ying") and len(normalized_text) > 4:
+        candidates.append(normalized_text[:-4] + "ie")
+    elif normalized_text.endswith("ing") and len(normalized_text) > 4:
+        stem = normalized_text[:-3]
+        candidates.extend((stem, stem + "e"))
+        if len(stem) > 2 and stem[-1] == stem[-2]:
+            candidates.append(stem[:-1])
+
+    if normalized_text.endswith("ier") and len(normalized_text) > 3:
+        candidates.append(normalized_text[:-3] + "y")
+    if normalized_text.endswith("iest") and len(normalized_text) > 4:
+        candidates.append(normalized_text[:-4] + "y")
+    if normalized_text.endswith("er") and len(normalized_text) > 3:
+        stem = normalized_text[:-2]
+        candidates.extend((stem, stem + "e"))
+        if len(stem) > 2 and stem[-1] == stem[-2]:
+            candidates.append(stem[:-1])
+    if normalized_text.endswith("est") and len(normalized_text) > 4:
+        stem = normalized_text[:-3]
+        candidates.extend((stem, stem + "e"))
+        if len(stem) > 2 and stem[-1] == stem[-2]:
+            candidates.append(stem[:-1])
+
+    return list(dict.fromkeys(candidate for candidate in candidates if candidate))
+
+def find_english_dictionary_entry(text, db):
+    candidates = english_dictionary_candidates(text)
+    approved_entries = {
+        entry.english_word: entry
+        for entry in db.query(ApprovedDictionaryEntry).filter(
+            ApprovedDictionaryEntry.english_word.in_(candidates)
+        ).all()
+    }
+    for candidate in candidates:
+        approved_entry = approved_entries.get(candidate)
+        if approved_entry:
+            if candidate == candidates[0] and not approved_entry.is_active:
+                return None, None, None
+            if approved_entry.is_active:
+                return approved_entry.obolo_meaning, candidate, "approved"
+            continue
+        dictionary_translation = dictionary.get(candidate)
+        if dictionary_translation:
+            return dictionary_translation, candidate, "dictionary"
+    return None, None, None
+
 def record_untranslated_search(
     db: Session,
     source_lang: str,
@@ -798,24 +912,13 @@ async def translate(
     # English to Obolo
     if req.source_lang == "en" and req.target_lang == "obolo":
         text_lower = normalize_dictionary_key(req.text)
-        dictionary_translation = dictionary.get(text_lower)
-        approved_entry = db.query(ApprovedDictionaryEntry).filter(
-            ApprovedDictionaryEntry.english_word == text_lower
-        ).first()
-        if approved_entry and not approved_entry.is_active:
-            dictionary_translation = None
-        translation = (
-            approved_entry.obolo_meaning
-            if approved_entry and approved_entry.is_active
-            else dictionary_translation or "We don't have this translation yet, but we've added it to our review list."
-        )
-        translation_found = bool(
-            (approved_entry and approved_entry.is_active) or dictionary_translation
-        )
-        if dictionary_translation:
-            logger.info("Dictionary hit: %s", text_lower)
-        elif approved_entry and approved_entry.is_active:
-            logger.info("Approved dictionary hit: %s", text_lower)
+        dictionary_translation, matched_word, match_source = find_english_dictionary_entry(text_lower, db)
+        translation = dictionary_translation or "We don't have this translation yet, but we've added it to our review list."
+        translation_found = bool(dictionary_translation)
+        if match_source == "dictionary":
+            logger.info("Dictionary hit: %s (matched %s)", text_lower, matched_word)
+        elif match_source == "approved":
+            logger.info("Approved dictionary hit: %s (matched %s)", text_lower, matched_word)
         else:
             logger.info("Dictionary miss: %s", req.text)
 
